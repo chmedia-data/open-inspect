@@ -72,6 +72,39 @@ describe("fake Modal peer", () => {
     }
   });
 
+  it("refuses creates while told to, like a host missing its sandbox image", async () => {
+    const fake = await startFakeModalServer({ secret: "fixture-secret" });
+    const create = async () =>
+      fetch(`${fake.origin}/api-create-sandbox`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${await generateInternalToken("fixture-secret")}` },
+        body: JSON.stringify({
+          sandbox_id: "sandbox-1",
+          session_id: "session-1",
+          control_plane_url: "http://127.0.0.1:1",
+          sandbox_auth_token: "token",
+        }),
+      });
+    try {
+      expect((await fetch(`${fake.origin}/__smoke/fail-creates`, { method: "POST" })).status).toBe(
+        204
+      );
+      expect((await create()).status).toBe(404);
+      expect(fake.state.failedCreates).toBe(1);
+      expect(fake.state.createRequests).toEqual([]);
+
+      expect((await fetch(`${fake.origin}/__smoke/heal-creates`, { method: "POST" })).status).toBe(
+        204
+      );
+      expect((await create()).status).toBe(200);
+      expect(fake.state.createRequests).toEqual([
+        { sessionId: "session-1", sandboxId: "sandbox-1" },
+      ]);
+    } finally {
+      await fake.close();
+    }
+  });
+
   it.each(["held", "timed"])("cancels a %s turn and keeps the bridge reusable", async (mode) => {
     const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
     await once(server, "listening");

@@ -44,6 +44,8 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
     clientRequestId: clientRequestIdSchema.optional(),
   }),
   z.object({ type: z.literal("typing") }),
+  /** Start the sandbox again after it failed to start. */
+  z.object({ type: z.literal("retry_sandbox") }),
   z.object({
     type: z.literal("presence"),
     status: z.enum(["active", "idle"]),

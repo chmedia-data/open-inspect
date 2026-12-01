@@ -4,6 +4,7 @@ import { beforeEach, describe, it, expect, vi } from "vitest";
 import type { SessionDO } from "../../src/cloudflare/durable-object";
 import { cleanD1Tables } from "./cleanup";
 import {
+  acceptSandboxCreates,
   initSession,
   queryDO,
   seedMessage,
@@ -183,6 +184,7 @@ describe("POST /internal/unarchive", () => {
 
 describe("POST /internal/prompt", () => {
   it.each(["completed", "failed"])("reopens %s session back to active", async (status) => {
+    acceptSandboxCreates();
     const { stub } = await initSession({ userId: "user-1" });
 
     await runInSessionDO(stub, (instance: SessionDO, state) => {

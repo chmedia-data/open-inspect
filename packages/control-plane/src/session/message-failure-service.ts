@@ -5,9 +5,13 @@ import type { CallbackNotificationService } from "./callback-notification-servic
 import type { MessageRepository, RecordedMessageCompletion } from "./message-repository";
 import type { SessionMessenger } from "./messenger";
 
+type UserMessageEvent = Extract<SandboxEvent, { type: "user_message" }>;
+
 export interface RecordedMessageFailure {
   event: Extract<SandboxEvent, { type: "execution_complete" }>;
   completion: RecordedMessageCompletion;
+  /** Recorded with the failure for a prompt that never started; see `record`. */
+  userMessageEvent?: UserMessageEvent;
 }
 
 /** One failure policy for queued, timed-out, cancelled, and budget-stopped work. */
@@ -30,7 +34,8 @@ export class MessageFailureService {
     messageId: string,
     error: string,
     completedAt: number,
-    expectedStatus: "pending" | "processing"
+    expectedStatus: "pending" | "processing",
+    userMessageEvent?: UserMessageEvent
   ): RecordedMessageFailure | null {
     const event: RecordedMessageFailure["event"] = {
       type: "execution_complete",
@@ -40,12 +45,24 @@ export class MessageFailureService {
       sandboxId: "",
       timestamp: completedAt / 1000,
     };
-    const completion = this.repository.recordMessageCompletion(event, completedAt, expectedStatus);
-    return completion ? { event, completion } : null;
+    const completion = userMessageEvent
+      ? this.repository.recordMessageCompletion(
+          event,
+          completedAt,
+          expectedStatus,
+          userMessageEvent
+        )
+      : this.repository.recordMessageCompletion(event, completedAt, expectedStatus);
+    if (!completion) return null;
+    return userMessageEvent ? { event, completion, userMessageEvent } : { event, completion };
   }
 
   /** Publish only after the transaction containing record() has committed. */
-  deliver({ event, completion }: RecordedMessageFailure): void {
+  deliver({ event, completion, userMessageEvent }: RecordedMessageFailure): void {
+    // Ahead of the completion, in the order the timeline stores them.
+    if (userMessageEvent) {
+      this.messenger.broadcast({ type: "sandbox_event", event: userMessageEvent });
+    }
     this.backgroundTasks.submit(
       () =>
         this.projectTerminalMessage(

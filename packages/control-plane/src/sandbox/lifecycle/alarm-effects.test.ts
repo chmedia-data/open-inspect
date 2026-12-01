@@ -543,7 +543,7 @@ describe("cross-path alarm effects", () => {
       expect(h.broadcaster.messages).toContainEqual(
         expect.objectContaining({
           type: "sandbox_error",
-          error: expect.stringContaining("temporarily disabled after 3 failures"),
+          error: expect.stringContaining("failed 3 times in a row"),
         })
       );
     }

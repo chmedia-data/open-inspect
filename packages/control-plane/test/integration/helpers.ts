@@ -1,4 +1,5 @@
 import { SELF, env } from "cloudflare:test";
+import { onTestFinished, vi } from "vitest";
 import { createCloudflareEnv, type WorkerBindings } from "../../src/cloudflare/platform";
 import { handleControlPlaneHttp } from "../../src/cloudflare/http-host";
 import { runInSessionDO } from "./session-do-access";
@@ -281,6 +282,43 @@ export async function waitForSandboxStatus(
   throw new Error(
     `Timed out after ${timeoutMs}ms waiting for sandbox status "${status}"; last status was "${lastStatus ?? "missing"}"`
   );
+}
+
+/**
+ * For the rest of the test, answer Modal sandbox creates with an accepted
+ * launch whose bridge never connects; every other Modal call keeps its 404.
+ *
+ * The integration environment answers every Modal call with 404, and a failed
+ * launch fails the prompts waiting on it. A test about queued work, rather
+ * than launch failures, needs its prompts to wait for a sandbox instead. Call
+ * it after `seedSandboxAuth`, which waits for the init spawn to fail, and
+ * before `initSession` otherwise, so that spawn cannot fail a prompt either.
+ */
+export function acceptSandboxCreates(): void {
+  const originalFetch = globalThis.fetch;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (!new URL(request.url).hostname.endsWith("-api-create-sandbox.modal.run")) {
+        return originalFetch(input, init);
+      }
+      const body = (await request.json()) as { sandbox_id?: string | null };
+      const sandboxId = body.sandbox_id ?? "integration-sandbox";
+      return Response.json({
+        success: true,
+        data: {
+          sandbox_id: sandboxId,
+          modal_object_id: `integration-${sandboxId}`,
+          status: "running",
+          created_at: Date.now(),
+        },
+      });
+    })
+  );
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
 }
 
 /**

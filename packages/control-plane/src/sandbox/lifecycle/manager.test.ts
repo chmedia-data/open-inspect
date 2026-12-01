@@ -655,8 +655,9 @@ describe("status writes after a provider await (COL-99)", () => {
 
     expect(sandbox.status).toBe("failed");
     expect(storage.calls).toContain("transitionSandboxStatus:spawning->failed");
-    expect(storage.setLastSpawnError).toHaveBeenCalledWith("quota exceeded", expect.anything());
-    expect(broadcaster.messages).toContainEqual({ type: "sandbox_error", error: "quota exceeded" });
+    const reason = "The sandbox could not start: quota exceeded";
+    expect(storage.setLastSpawnError).toHaveBeenCalledWith(reason, expect.anything());
+    expect(broadcaster.messages).toContainEqual({ type: "sandbox_error", error: reason });
   });
 });
 

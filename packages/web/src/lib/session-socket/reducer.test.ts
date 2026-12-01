@@ -320,6 +320,37 @@ describe("sessionSocketReducer", () => {
 
       expect(failed.sandboxError).toBe("E2B quota exceeded");
     });
+
+    it("keeps a retried failure's reason through the next attempt's start", () => {
+      const reason = "The sandbox could not start: Docker Engine POST failed (HTTP 503)";
+      const retrying = reduce(
+        subscribedState(),
+        serverMessage({ type: "sandbox_error", error: reason, retrying: true }),
+        serverMessage({ type: "sandbox_spawning" }),
+        serverMessage({ type: "sandbox_status", status: "spawning" })
+      );
+
+      expect(retrying.launchRetryReason).toBe(reason);
+      // The header's failure reason still clears: the sandbox is starting.
+      expect(retrying.sandboxError).toBeNull();
+      expect(
+        reduce(retrying, serverMessage({ type: "sandbox_status", status: "connecting" }))
+          .launchRetryReason
+      ).toBeNull();
+    });
+
+    it("ends the retry when the failure becomes final", () => {
+      const final = reduce(
+        subscribedState(),
+        serverMessage({ type: "sandbox_error", error: "first", retrying: true }),
+        serverMessage({ type: "sandbox_spawning" }),
+        serverMessage({ type: "sandbox_error", error: "after 3 attempts" })
+      );
+
+      expect(final.launchRetryReason).toBeNull();
+      expect(final.sandboxError).toBe("after 3 attempts");
+      expect(final.sessionState?.sandboxStatus).toBe("failed");
+    });
   });
 
   describe("boot", () => {

@@ -65,6 +65,10 @@ export class SessionClientCommandFacade implements SessionClientCommands<
     return this.recover(action);
   }
 
+  retrySandbox(): Promise<void> {
+    return this.prompts.retrySandboxStart();
+  }
+
   notifyTyping(): Promise<void> {
     return this.presence.handleTyping();
   }

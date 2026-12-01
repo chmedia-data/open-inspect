@@ -99,6 +99,13 @@ import { shutdownPolicyForLaunch, type ShutdownLifecyclePolicy } from "./shutdow
 import type { SandboxAccess } from "./sandbox-access";
 import { SandboxLaunchExpiredError, SpawnSupersededError } from "./startup-errors";
 import {
+  describeBreakerRefusal,
+  describeLaunchFailure,
+  describeRepeatedLaunchFailure,
+  isRetryableLaunchError,
+  type SandboxLaunchFailure,
+} from "./launch-failure";
+import {
   VmStartupReconciliation,
   type VmStartupReconciliationStorage,
   type VmStartupReconciliationShutdown,
@@ -374,6 +381,12 @@ export interface SandboxLifecycleConfig extends AlarmPolicyConfig, SandboxLaunch
   recordWarning?: (message: string, eventId: string, target?: SessionWarningTarget) => void;
   /** Pump the message queue once a deferred connect-timeout re-drive may proceed. */
   resumeQueuedWork?: () => Promise<void>;
+  /**
+   * Tell the session a launch failed, after the attempt has released its
+   * startup flags: it retries queued work or fails it (see
+   * `SandboxLaunchFailure`).
+   */
+  onLaunchFailed?: (failure: SandboxLaunchFailure) => Promise<void>;
   circuitBreaker: CircuitBreakerConfig;
   spawn: SpawnConfig;
   controlPlaneUrl: string;
@@ -427,6 +440,8 @@ export interface SandboxLifecycle {
   terminateUnresponsiveSandbox(trigger: UnresponsiveSandboxTrigger): Promise<void>;
   terminateFailedSandbox(reason: string): Promise<SandboxAlarmResult>;
   reportSandboxError(reason: string): void;
+  /** A person asked for the sandbox again: see `SandboxLifecycleManager.allowLaunchRetry`. */
+  allowLaunchRetry(): void;
 }
 
 export type UnresponsiveSandboxTrigger =
@@ -637,7 +652,7 @@ export class SandboxLifecycleManager
         return;
 
       case "restore":
-        if (!this.admitLaunch(sandboxState, now)) return;
+        if (!(await this.admitLaunch(sandboxState, now))) return;
         this.log.info("Spawn decision: restore", {
           snapshot_image_id: spawnDecision.snapshotImageId,
           snapshot_runtime_version: spawnDecision.snapshotRuntimeVersion,
@@ -650,7 +665,7 @@ export class SandboxLifecycleManager
         return;
 
       case "resume":
-        if (!this.admitLaunch(sandboxState, now)) return;
+        if (!(await this.admitLaunch(sandboxState, now))) return;
         this.log.info("Spawn decision: resume", {
           provider_object_id: spawnDecision.providerObjectId,
         });
@@ -662,7 +677,7 @@ export class SandboxLifecycleManager
         return;
 
       case "spawn":
-        if (!this.admitLaunch(sandboxState, now)) return;
+        if (!(await this.admitLaunch(sandboxState, now))) return;
         if (spawnDecision.reason) {
           this.log.info("Spawn decision: spawn", {
             event: "sandbox.snapshot_rejected",
@@ -683,8 +698,15 @@ export class SandboxLifecycleManager
     });
   }
 
-  /** Circuit-breaker admission for decisions that launch provider work. */
-  private admitLaunch(sandboxState: SandboxCircuitBreakerInfo | null, now: number): boolean {
+  /**
+   * Circuit-breaker admission for decisions that launch provider work. A
+   * refusal is a failed launch with nothing scheduled to retry it, so the
+   * session is told and fails the work waiting on it.
+   */
+  private async admitLaunch(
+    sandboxState: SandboxCircuitBreakerInfo | null,
+    now: number
+  ): Promise<boolean> {
     const circuitBreakerState = toCircuitBreakerState(sandboxState);
     const cbDecision = evaluateCircuitBreaker(circuitBreakerState, this.config.circuitBreaker, now);
 
@@ -699,9 +721,12 @@ export class SandboxLifecycleManager
         failure_count: circuitBreakerState.failureCount,
         wait_time_ms: cbDecision.waitTimeMs || 0,
       });
-      this.reportSandboxError(
-        `Sandbox spawning temporarily disabled after ${circuitBreakerState.failureCount} failures. Try again in ${Math.ceil((cbDecision.waitTimeMs || 0) / 1000)} seconds.`
+      const reason = describeBreakerRefusal(
+        circuitBreakerState.failureCount,
+        cbDecision.waitTimeMs || 0
       );
+      this.reportSandboxError(reason);
+      await this.deliverLaunchFailure({ reason, retrying: false });
       return false;
     }
     return true;
@@ -850,6 +875,7 @@ export class SandboxLifecycleManager
     const spawnStartedAt = Date.now();
     let session: SessionRow | null = null;
     let generation: SandboxGeneration | null = null;
+    let launchFailure: SandboxLaunchFailure | null = null;
 
     try {
       session = this.sessionContext.getSession();
@@ -1033,12 +1059,14 @@ export class SandboxLifecycleManager
         return;
       }
       await this.handleRejectedStartupAllocation(error, generation);
-      const errorMessage = error instanceof Error ? error.message : "Failed to spawn sandbox";
+      // Users see a short, scrubbed reason; the log keeps the full error.
+      const reason = describeLaunchFailure(error);
       this.log.error("Sandbox spawn completed", {
         event: "sandbox.spawn",
         outcome: "error",
         duration_ms: Date.now() - spawnStartedAt,
         error: error instanceof Error ? error : String(error),
+        error_type: error instanceof SandboxProviderError ? error.errorType : "unknown",
         repo_owner: session?.repo_owner,
         repo_name: session?.repo_name,
       });
@@ -1049,30 +1077,83 @@ export class SandboxLifecycleManager
       // failure before any generation was reserved has no competing writer,
       // so it is this catch's to count.
       const ownsFailure =
-        this.failAttempt(generation, "spawning", errorMessage) || generation === null;
-      if (generation === null) this.reportSandboxError(errorMessage);
+        this.failAttempt(generation, "spawning", reason, false) || generation === null;
       if (ownsFailure) {
-        // Only permanent errors count; a transient one is the provider's
-        // problem, not evidence that the next attempt will fail too.
-        if (error instanceof SandboxProviderError) {
-          if (error.errorType === "permanent") {
-            this.recordSpawnFailure(Date.now(), generation?.createdAt);
-            this.log.info("Circuit breaker incremented", { error_type: "permanent" });
-          } else {
-            this.log.info("Transient error, not incrementing circuit breaker", {
-              error_type: error.errorType,
-            });
-          }
-        } else {
-          // Unknown error type - treat as permanent
-          this.recordSpawnFailure(Date.now(), generation?.createdAt);
-          this.log.info("Circuit breaker incremented", { error_type: "unknown" });
-        }
+        launchFailure = this.chargeLaunchFailure(
+          reason,
+          isRetryableLaunchError(error),
+          generation?.createdAt
+        );
       }
     } finally {
       this.vmStartup.finalizeForeground(generation);
-      if (this.finishStartup(startup)) await this.resumeDeferredRedrive(generation);
+      if (this.finishStartup(startup)) {
+        await this.resumeDeferredRedrive(generation);
+        if (launchFailure) await this.deliverLaunchFailure(launchFailure);
+      }
     }
+  }
+
+  /**
+   * Count a failed launch this attempt owns and report it. Every failure
+   * counts toward the circuit breaker, transient ones included: a transient
+   * failure is now retried automatically, and the breaker is what bounds
+   * that chain. A retryable failure is retried while the breaker still
+   * admits launches; anything else ends the chain, and the reason says so.
+   */
+  private chargeLaunchFailure(
+    reason: string,
+    retryable: boolean,
+    attemptStartedAt: number | undefined
+  ): SandboxLaunchFailure {
+    const breakerOpen = this.recordSpawnFailure(Date.now(), attemptStartedAt);
+    const failureCount = this.storage.getSandboxWithCircuitBreaker()?.spawn_failure_count ?? 1;
+    const retrying = retryable && !breakerOpen;
+    this.log.info("Circuit breaker incremented", {
+      event: "sandbox.launch_failure_charged",
+      failure_count: failureCount,
+      breaker_open: breakerOpen,
+      retrying,
+    });
+    const failure: SandboxLaunchFailure = {
+      reason:
+        breakerOpen && failureCount > 1
+          ? describeRepeatedLaunchFailure(reason, failureCount)
+          : reason,
+      retrying,
+    };
+    this.reportSandboxError(failure.reason, { retrying });
+    return failure;
+  }
+
+  /** Hand a failed launch to the session; its handling must not fail the attempt's cleanup. */
+  private async deliverLaunchFailure(failure: SandboxLaunchFailure): Promise<void> {
+    try {
+      await this.config.onLaunchFailed?.(failure);
+    } catch (error) {
+      this.log.error("Launch failure handling failed", {
+        event: "sandbox.launch_failure_handling_failed",
+        retrying: failure.retrying,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /**
+   * A person asked for the sandbox again, with Retry or a new prompt. A
+   * streak of failed launches stops blocking the next attempt: the breaker
+   * exists to bound automatic re-drives, not to refuse an explicit request
+   * made once the cause may be fixed. Each request still gets only its own
+   * bounded chain of attempts.
+   */
+  allowLaunchRetry(): void {
+    const sandbox = this.storage.getSandboxWithCircuitBreaker();
+    if (sandbox?.status !== "failed" || !sandbox.spawn_failure_count) return;
+    this.log.info("Circuit breaker reset for a requested retry", {
+      event: "sandbox.circuit_breaker_retry_reset",
+      failure_count: sandbox.spawn_failure_count,
+    });
+    this.storage.resetCircuitBreaker();
   }
 
   /**
@@ -1111,7 +1192,7 @@ export class SandboxLifecycleManager
    * sandbox failed themselves, but the circuit breaker reports a reason without
    * changing state, and that distinction is theirs to make.
    */
-  reportSandboxError(reason: string): void {
+  reportSandboxError(reason: string, options: { retrying?: boolean } = {}): void {
     // Persisting is best effort. `setLastSpawnError` is a bare synchronous
     // sql.exec, so a storage failure would otherwise also cost the broadcast —
     // the one signal an already-open tab gets — and, from the message queue's
@@ -1125,7 +1206,13 @@ export class SandboxLifecycleManager
         error: error instanceof Error ? error.message : String(error),
       });
     }
-    this.broadcaster.broadcast({ type: "sandbox_error", error: reason });
+    // `retrying` tells clients another attempt follows on its own, so the
+    // failure reads as a status rather than a dead end.
+    this.broadcaster.broadcast({
+      type: "sandbox_error",
+      error: reason,
+      ...(options.retrying ? { retrying: true } : {}),
+    });
   }
 
   /**
@@ -1167,12 +1254,15 @@ export class SandboxLifecycleManager
    * alarm that timed the attempt out has already failed it and told the
    * user. In either case the failure is the provider's, not the sandbox's,
    * and reporting it would persist a spawn error on a session that has none.
-   * Reports whether this call is the one that failed the row.
+   * Reports whether this call is the one that failed the row. A caller that
+   * passes `report: false` reports the failure itself, once it knows whether
+   * another attempt follows.
    */
   private failAttempt(
     generation: SandboxGeneration | null,
     inFlight: "spawning" | "connecting",
-    reason: string
+    reason: string,
+    report = true
   ): boolean {
     // No generation: the attempt failed before it reserved anything, so the
     // row still describes whatever came before it and is left alone. A live
@@ -1184,7 +1274,7 @@ export class SandboxLifecycleManager
       !bridgeAttached &&
       this.storage.transitionSandboxStatus(generation, inFlight, "failed")
     ) {
-      this.reportSandboxError(reason);
+      if (report) this.reportSandboxError(reason);
       return true;
     }
     this.log.warn("Sandbox attempt failed after its row moved on; leaving the row as it is", {
@@ -1399,6 +1489,7 @@ export class SandboxLifecycleManager
     const startup = this.beginStartup();
     let generation: SandboxGeneration | null = null;
     let startupClaimed = false;
+    let launchFailure: SandboxLaunchFailure | null = null;
 
     try {
       const session = this.sessionContext.getSession();
@@ -1449,7 +1540,8 @@ export class SandboxLifecycleManager
           return;
         }
 
-        throw new Error(result.error || "Failed to resume sandbox");
+        // The provider's own words, so the user-facing reason can carry them.
+        throw new SandboxProviderError(result.error || "Failed to resume sandbox", "permanent");
       }
 
       const finalProviderObjectId = result.providerObjectId ?? providerObjectId;
@@ -1520,14 +1612,27 @@ export class SandboxLifecycleManager
         return;
       }
       const errorMessage = error instanceof Error ? error.message : "Failed to resume sandbox";
-      this.failAttempt(generation, "connecting", errorMessage);
-      if (restoringSavedState)
-        this.shutdown.holdFailedRecovery(errorMessage, generation ?? undefined);
       this.log.error("Sandbox resume failed", {
         error: error instanceof Error ? error : String(error),
       });
+      if (restoringSavedState) {
+        this.failAttempt(generation, "connecting", errorMessage);
+        this.shutdown.holdFailedRecovery(errorMessage, generation ?? undefined);
+      } else if (this.failAttempt(generation, "connecting", errorMessage, false)) {
+        // Nothing saved is at stake, and the failed row is replaced by a
+        // fresh spawn on the next attempt, so any resume failure is worth
+        // one automatic retry while the breaker admits it.
+        launchFailure = this.chargeLaunchFailure(
+          describeLaunchFailure(error),
+          true,
+          generation?.createdAt
+        );
+      }
     } finally {
-      if (this.finishStartup(startup)) await this.resumeDeferredRedrive(generation);
+      if (this.finishStartup(startup)) {
+        await this.resumeDeferredRedrive(generation);
+        if (launchFailure) await this.deliverLaunchFailure(launchFailure);
+      }
     }
   }
 

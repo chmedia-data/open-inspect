@@ -4,7 +4,13 @@ import { ModalSandboxProvider } from "../../src/sandbox/providers/modal-provider
 import type { SessionDO } from "../../src/cloudflare/durable-object";
 import { cleanD1Tables } from "./cleanup";
 import { runInSessionDO } from "./session-do-access";
-import { initSession, queryDO, seedMessage, seedSandboxAuth } from "./helpers";
+import {
+  acceptSandboxCreates,
+  initSession,
+  queryDO,
+  seedMessage,
+  seedSandboxAuth,
+} from "./helpers";
 
 const SANDBOX_TOKEN = "fatal-report-sandbox-token";
 const SANDBOX_ID = "sb-fatal-report";
@@ -86,6 +92,8 @@ describe("SessionDO fatal sandbox report recovery", () => {
     const { stub } = await initSession({ userId: "user-1" });
     await seedBootingSandbox(stub, 0);
     await seedPendingPrompt(stub, "msg-review");
+    // The replacement must launch for the prompt to wait on it.
+    acceptSandboxCreates();
 
     await reportFatalError(stub);
 

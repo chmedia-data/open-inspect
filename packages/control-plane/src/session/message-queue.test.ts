@@ -209,6 +209,7 @@ function buildQueue(
       awaitingStop = { id, deadline };
     }),
     listPendingMessagesWithCreatedAt: vi.fn((): Array<{ id: string; created_at: number }> => []),
+    listPendingMessages: vi.fn((): MessageRow[] => []),
   };
 
   const attachmentRepository = {
@@ -252,6 +253,7 @@ function buildQueue(
       async (_reason: string) => "sandbox_terminated" as SandboxAlarmResult
     ),
     reportSandboxError: vi.fn((_reason: string) => {}),
+    allowLaunchRetry: vi.fn(() => {}),
   };
   const backgroundTasks = createTestBackgroundTasks();
   const sessionIndex = { touchUpdatedAt: vi.fn(async () => true) };
@@ -2515,6 +2517,102 @@ describe("SessionMessageQueue", () => {
 
     expect(h.repository.recordMessageCompletion).not.toHaveBeenCalled();
     expect(h.sessionStatus.reconcileAfterExecution).not.toHaveBeenCalled();
+  });
+
+  describe("sandbox launch failures", () => {
+    const reason = "The sandbox could not start: Docker Engine POST failed (HTTP 404)";
+
+    it("fails every waiting prompt with the reason when no retry follows", async () => {
+      const h = buildQueue();
+      h.repository.listPendingMessages.mockReturnValue([
+        createMessage({ id: "msg-head", content: "fix the bug", created_at: 700 }),
+        createMessage({ id: "msg-next", content: "then add tests", created_at: 800 }),
+      ]);
+
+      await h.queue.handleSandboxLaunchFailure({ reason, retrying: false });
+      await h.backgroundTasks.settle();
+
+      expect(h.repository.recordMessageCompletion).toHaveBeenCalledTimes(2);
+      for (const [messageId, content] of [
+        ["msg-head", "fix the bug"],
+        ["msg-next", "then add tests"],
+      ]) {
+        expect(h.repository.recordMessageCompletion).toHaveBeenCalledWith(
+          expect.objectContaining({ messageId, success: false, error: reason }),
+          expect.any(Number),
+          "pending",
+          expect.objectContaining({ type: "user_message", messageId, content })
+        );
+      }
+      // The timeline gets the prompt ahead of its failure.
+      const events = h.broadcast.mock.calls
+        .map(([message]) => message)
+        .filter((message) => message.type === "sandbox_event")
+        .map((message) => (message.type === "sandbox_event" ? message.event.type : null));
+      expect(events).toEqual([
+        "user_message",
+        "user_message",
+        "execution_complete",
+        "execution_complete",
+      ]);
+      expect(h.callbackService.notifyComplete).toHaveBeenCalledWith("msg-head", false, reason);
+      expect(h.broadcast).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "prompt_queue_updated" })
+      );
+      expect(h.sessionStatus.reconcileAfterExecution).toHaveBeenCalledWith(false);
+      expect(h.sandboxLifecycle.spawnSandbox).not.toHaveBeenCalled();
+    });
+
+    it("keeps prompts pending and re-drives the queue while the launch is retried", async () => {
+      const h = buildQueue();
+      h.repository.getNextPendingMessage.mockReturnValue(createMessage({ id: "msg-head" }));
+
+      await h.queue.handleSandboxLaunchFailure({ reason, retrying: true });
+      await h.backgroundTasks.settle();
+
+      expect(h.repository.recordMessageCompletion).not.toHaveBeenCalled();
+      expect(h.sandboxLifecycle.spawnSandbox).toHaveBeenCalledOnce();
+    });
+
+    it("does nothing when no prompt was waiting", async () => {
+      const h = buildQueue();
+
+      await h.queue.handleSandboxLaunchFailure({ reason, retrying: false });
+
+      expect(h.repository.recordMessageCompletion).not.toHaveBeenCalled();
+      expect(h.sessionStatus.reconcileAfterExecution).not.toHaveBeenCalled();
+    });
+
+    it("starts the sandbox again on a requested retry, past the failed streak", async () => {
+      const h = buildQueue();
+
+      await h.queue.retrySandboxStart();
+      await h.backgroundTasks.settle();
+
+      expect(h.sandboxLifecycle.allowLaunchRetry).toHaveBeenCalledOnce();
+      expect(h.sandboxLifecycle.spawnSandbox).toHaveBeenCalledOnce();
+      expect(h.sandboxLifecycle.allowLaunchRetry.mock.invocationCallOrder[0]).toBeLessThan(
+        h.sandboxLifecycle.spawnSandbox.mock.invocationCallOrder[0]
+      );
+    });
+
+    it("does not start a sandbox for a closed session", async () => {
+      const h = buildQueue();
+      h.repository.getSession.mockReturnValue(createSession({ status: "archived" }));
+
+      await h.queue.retrySandboxStart();
+      await h.backgroundTasks.settle();
+
+      expect(h.sandboxLifecycle.spawnSandbox).not.toHaveBeenCalled();
+    });
+
+    it("lets a new prompt retry a failed launch", async () => {
+      const h = buildQueue();
+
+      await h.queue.enqueuePromptFromApi({ content: "again", authorId: "user-1", source: "agent" });
+
+      expect(h.sandboxLifecycle.allowLaunchRetry).toHaveBeenCalledOnce();
+    });
   });
 
   it("reconciles session status when failing a stuck processing message", async () => {

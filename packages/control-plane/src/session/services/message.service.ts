@@ -105,6 +105,9 @@ function toSessionMessage(message: MessageRow): SessionMessage {
     createdAt: message.created_at,
     startedAt: message.started_at,
     completedAt: message.completed_at,
+    ...(message.status === "failed" && message.error_message
+      ? { errorMessage: message.error_message }
+      : {}),
   };
 }
 

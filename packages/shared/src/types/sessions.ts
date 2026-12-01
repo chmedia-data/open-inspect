@@ -282,6 +282,8 @@ export const sessionMessageSchema = z.object({
   createdAt: z.number(),
   startedAt: z.number().nullable(),
   completedAt: z.number().nullable(),
+  /** Why a `failed` message failed; present only when there is a reason to show. */
+  errorMessage: z.string().optional(),
 });
 export type SessionMessage = z.infer<typeof sessionMessageSchema>;
 

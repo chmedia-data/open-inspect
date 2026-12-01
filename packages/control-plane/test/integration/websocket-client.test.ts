@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { SELF, env } from "cloudflare:test";
 import {
+  acceptSandboxCreates,
   initNamedSession,
   openClientWs,
   collectMessages,
@@ -653,6 +654,7 @@ describe("Client WebSocket (via SELF.fetch)", () => {
 
   it("deduplicates a correlated prompt and restores its authoritative queue in snapshots", async () => {
     const name = `ws-client-idempotent-${Date.now()}`;
+    acceptSandboxCreates();
     const { stub } = await initNamedSession(name);
     const { ws } = await openClientWs(name, { subscribe: true });
     const request = {

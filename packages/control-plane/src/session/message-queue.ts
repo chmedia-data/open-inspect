@@ -30,6 +30,7 @@ import { MAX_UNFINISHED_PROMPTS } from "@open-inspect/shared/types/prompts";
 import type { ClientInfo } from "../types";
 import type { SourceControlProviderName } from "../source-control";
 import type { SandboxLifecycle } from "../sandbox/lifecycle/manager";
+import type { SandboxLaunchFailure } from "../sandbox/lifecycle/launch-failure";
 import type { ParticipantRow, PromptGitIdentity, SandboxCommand, SessionRow } from "./types";
 import type { SessionCoreRepository } from "./session-core-repository";
 import type { ParticipantRepository } from "./participant-repository";
@@ -524,23 +525,7 @@ export class SessionMessageQueue {
       // and awaiting it here holds the prompt HTTP response open past bot
       // callers' request timeouts. The message is already persisted as
       // pending and dispatches when the sandbox WebSocket connects.
-      this.backgroundTasks.submit(
-        () =>
-          this.sandboxLifecycle.spawnSandbox().catch((error) => {
-            // Expected provider failures report themselves inside the lifecycle
-            // manager; this catch only sees throws from before those handlers.
-            // Route it through the same call so the reason is persisted as well
-            // as broadcast — otherwise it survives only until the tab reloads.
-            this.sandboxLifecycle.reportSandboxError(
-              error instanceof Error ? error.message : "Failed to spawn sandbox"
-            );
-            throw error;
-          }),
-        {
-          name: "sandbox.spawn",
-          context: { message_id: message.id },
-        }
-      );
+      this.spawnInBackground({ message_id: message.id });
       return;
     }
 
@@ -697,6 +682,86 @@ export class SessionMessageQueue {
     });
   }
 
+  private spawnInBackground(context: Record<string, string>): void {
+    this.backgroundTasks.submit(
+      () =>
+        this.sandboxLifecycle.spawnSandbox().catch((error) => {
+          // Expected provider failures report themselves inside the lifecycle
+          // manager; this catch only sees throws from before those handlers.
+          // Route it through the same call so the reason is persisted as well
+          // as broadcast — otherwise it survives only until the tab reloads.
+          this.sandboxLifecycle.reportSandboxError(
+            error instanceof Error ? error.message : "Failed to spawn sandbox"
+          );
+          throw error;
+        }),
+      { name: "sandbox.spawn", context }
+    );
+  }
+
+  /**
+   * Apply a failed sandbox launch to the queue. A launch that will be retried
+   * re-drives the queue, which starts the next attempt while a prompt is
+   * waiting. Otherwise nothing will start a sandbox for the waiting prompts,
+   * so each one fails with the launch's reason: the user sees why in the
+   * timeline and over the messages API instead of a prompt pending forever,
+   * and a later prompt or Retry starts a fresh attempt.
+   */
+  async handleSandboxLaunchFailure(failure: SandboxLaunchFailure): Promise<void> {
+    if (failure.retrying) {
+      this.log.info("prompt.dispatch", {
+        event: "prompt.dispatch",
+        outcome: "retrying",
+        reason: "sandbox_launch_failed",
+      });
+      await this.processMessageQueue();
+      return;
+    }
+    const now = Date.now();
+    let failed = 0;
+    for (const message of this.messageRepository.listPendingMessages()) {
+      const author = this.participantRepository.getParticipantById(message.author_id);
+      // The prompt never reached a sandbox, so the timeline has no record of
+      // it yet; record it with its failure so the reason has context.
+      const userMessageEvent = author
+        ? this.createUserMessageEvent(
+            author,
+            message.content,
+            message.id,
+            now,
+            parseStoredSessionAttachments(message.attachments, () =>
+              this.log.error("prompt.invalid_stored_attachments")
+            ),
+            message.origin_context
+          )
+        : undefined;
+      if (this.failMessage(message, failure.reason, now, "pending", userMessageEvent)) failed++;
+    }
+    if (failed === 0) return;
+    this.log.warn("prompt.dispatch", {
+      event: "prompt.dispatch",
+      outcome: "failed",
+      reason: "sandbox_launch_failed",
+      failed_count: failed,
+    });
+    this.broadcastPromptQueue();
+    await this.sessionStatus.reconcileAfterExecution(false);
+  }
+
+  /**
+   * Someone asked to start the sandbox again after it failed to start. The
+   * breaker of the failed streak no longer applies, and the launch runs
+   * whether or not a prompt is waiting: one that is dispatches once the
+   * sandbox is up.
+   */
+  async retrySandboxStart(): Promise<void> {
+    const session = this.repository.getSession();
+    if (!session || !isSessionPromptable(session.status)) return;
+    this.sandboxLifecycle.allowLaunchRetry();
+    this.log.info("sandbox.retry_requested", { event: "sandbox.retry_requested" });
+    this.spawnInBackground({ trigger: "retry" });
+  }
+
   async handleFatalSandboxFailure(reason: string): Promise<void> {
     // Identified before termination, which may yield on provider I/O. A
     // sandbox serving a prompt, or still confirming a stopped one, was not
@@ -774,9 +839,16 @@ export class SessionMessageQueue {
     message: { id: string; created_at: number },
     error: string,
     completedAt: number,
-    expectedStatus: "pending" | "processing"
+    expectedStatus: "pending" | "processing",
+    userMessageEvent?: UserMessageEventWithOrigin
   ): boolean {
-    const failure = this.messageFailures.record(message.id, error, completedAt, expectedStatus);
+    const failure = this.messageFailures.record(
+      message.id,
+      error,
+      completedAt,
+      expectedStatus,
+      userMessageEvent
+    );
     if (!failure) return false;
     this.messageFailures.deliver(failure);
     return true;
@@ -1024,6 +1096,9 @@ export class SessionMessageQueue {
       throw error;
     }
 
+    // A new prompt is someone asking for the sandbox again: an earlier failed
+    // launch streak must not refuse it without an attempt.
+    this.sandboxLifecycle.allowLaunchRetry();
     await this.sessionStatus.transition("active");
     this.broadcastPromptQueue();
 

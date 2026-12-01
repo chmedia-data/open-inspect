@@ -522,6 +522,7 @@ export function createSessionRuntime(platform: SessionPlatform, env: Env): Sessi
     recordWarning: (message, eventId, target) =>
       recordSessionWarning(eventRepository, messenger, message, eventId, target),
     resumeQueuedWork: () => messageQueue.processMessageQueue(),
+    onLaunchFailed: (failure) => messageQueue.handleSandboxLaunchFailure(failure),
   });
   const executionStop: ExecutionStopCoordinator = new ExecutionStopCoordinator(
     log,
@@ -1129,6 +1130,7 @@ interface LifecycleManagerDeps {
   recordMcpServers: NonNullable<SandboxLifecycleConfig["recordMcpServers"]>;
   recordWarning: (message: string, eventId: string, target?: SessionWarningTarget) => void;
   resumeQueuedWork: () => Promise<void>;
+  onLaunchFailed: NonNullable<SandboxLifecycleConfig["onLaunchFailed"]>;
   shutdown: SandboxShutdownLifecycle;
   access: SandboxAccess;
   provider: SandboxProvider;
@@ -1215,6 +1217,7 @@ function createLifecycleManager(deps: LifecycleManagerDeps): SandboxLifecycleMan
     slackAgentNotifyLookup,
     recordWarning: deps.recordWarning,
     resumeQueuedWork: deps.resumeQueuedWork,
+    onLaunchFailed: deps.onLaunchFailed,
   };
 
   // The image lookup exists only for providers that support prebuilt images,

@@ -55,7 +55,11 @@ import { formatSessionCost } from "@/lib/session-cost";
 import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import { useSessionSnapshot, useRefreshSessionSnapshot } from "./session-snapshot-provider";
 import { useSessionRename } from "@/hooks/use-session-rename";
-import { SandboxShutdownBanner } from "@/components/sandbox-shutdown-banner";
+import {
+  SandboxShutdownBanner,
+  isShutdownBannerVisible,
+} from "@/components/sandbox-shutdown-banner";
+import { SandboxStartFailureBanner } from "@/components/sandbox-start-failure-banner";
 import { sandboxPromptBlockReason } from "@open-inspect/shared/types/sandbox-shutdown";
 
 type SessionState = ReturnType<typeof useSessionSocket>["sessionState"];
@@ -105,6 +109,7 @@ function SessionContent({
     connectionError,
     sessionState,
     sandboxError,
+    launchRetryReason,
     boot,
     events,
     participants,
@@ -117,6 +122,7 @@ function SessionContent({
     cancelPrompt,
     stopExecution,
     recoverShutdown,
+    retrySandbox,
     sendTyping,
     reconnect,
     loadOlderEvents,
@@ -486,6 +492,16 @@ function SessionContent({
         <SandboxShutdownBanner
           shutdown={sessionState?.sandboxPreservation}
           onRecover={capabilities.lifecycle && ready ? recoverShutdown : undefined}
+        />
+      )}
+
+      {/* A failed save owns the sandbox's recovery; its banner says what to do. */}
+      {capabilities.read && !isShutdownBannerVisible(sessionState?.sandboxPreservation) && (
+        <SandboxStartFailureBanner
+          status={sessionState?.sandboxStatus}
+          error={sandboxError}
+          retryReason={launchRetryReason}
+          onRetry={capabilities.collaborate && ready ? retrySandbox : undefined}
         />
       )}
 

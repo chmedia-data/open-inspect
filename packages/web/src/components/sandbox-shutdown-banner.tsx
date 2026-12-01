@@ -26,6 +26,18 @@ interface SandboxShutdownBannerProps {
   onRecover?: (action: ShutdownRecoveryAction) => Promise<ShutdownRecoveryResult>;
 }
 
+/** Whether the banner below renders for `shutdown`: failures and paused continuations only. */
+export function isShutdownBannerVisible(
+  shutdown: SandboxShutdownState | null | undefined
+): boolean {
+  if (!shutdown) return false;
+  return (
+    shutdown.phase === "failed" ||
+    shutdown.phase === "unknown" ||
+    (shutdown.phase === "saved" && shutdown.continuationPaused === true)
+  );
+}
+
 export function SandboxShutdownBanner({ shutdown, onRecover }: SandboxShutdownBannerProps) {
   if (!shutdown) return null;
   // Recovery state describes one phase; a new phase gets a fresh banner.

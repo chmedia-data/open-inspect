@@ -184,7 +184,13 @@ const serverMessageUnionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("sandbox_warming") }),
   z.object({ type: z.literal("sandbox_spawning") }),
   z.object({ type: z.literal("sandbox_status"), status: sandboxStatusSchema }),
-  z.object({ type: z.literal("sandbox_error"), error: z.string() }),
+  // `retrying`: another attempt follows on its own; absent means the failure stands
+  // until someone retries or sends a message.
+  z.object({
+    type: z.literal("sandbox_error"),
+    error: z.string(),
+    retrying: z.boolean().optional(),
+  }),
   z.object({ type: z.literal("artifact_created"), artifact: sessionArtifactSchema }),
   // Existing artifact changed (e.g. PR lifecycle update). Consumers upsert by
   // artifact id; clients predating this message ignore it and resync on
