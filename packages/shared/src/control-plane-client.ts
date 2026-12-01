@@ -305,10 +305,16 @@ async function readCapped(response: Response): Promise<string> {
  */
 function describeTransportFailure(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
-  const cause: unknown = error.cause;
+  // `localhost` resolves to both ::1 and 127.0.0.1, and two refusals arrive as an AggregateError.
+  const cause: unknown =
+    error.cause instanceof AggregateError ? error.cause.errors[0] : error.cause;
   const code =
     typeof cause === "object" && cause !== null && "code" in cause ? cause.code : undefined;
-  return typeof code === "string" && !error.message.includes(code)
-    ? `${error.message} (${code})`
-    : error.message;
+  const detail =
+    typeof code === "string"
+      ? code
+      : cause instanceof Error && cause.message
+        ? cause.message
+        : undefined;
+  return detail && !error.message.includes(detail) ? `${error.message} (${detail})` : error.message;
 }

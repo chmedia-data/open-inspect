@@ -101,6 +101,19 @@ describe("ControlPlaneClient", () => {
     );
   });
 
+  it("names the code when localhost refuses on both of its addresses", async () => {
+    const refused = (address: string) =>
+      Object.assign(new Error(`connect ECONNREFUSED ${address}`), { code: "ECONNREFUSED" });
+    fetchMock.mockRejectedValue(
+      new TypeError("fetch failed", {
+        cause: new AggregateError([refused("::1:8787"), refused("127.0.0.1:8787")]),
+      })
+    );
+    const client = new ControlPlaneClient({ baseUrl: "http://localhost:8787", token: TOKEN });
+
+    await expect(client.get("/sessions")).rejects.toThrow(/fetch failed \(ECONNREFUSED\)/);
+  });
+
   it("exposes the normalized origin it talks to", () => {
     expect(new ControlPlaneClient({ baseUrl: `${BASE_URL}/`, token: TOKEN }).origin).toBe(BASE_URL);
   });
