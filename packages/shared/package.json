@@ -54,6 +54,10 @@
       "import": "./dist/http-body.js",
       "types": "./dist/http-body.d.ts"
     },
+    "./control-plane-client": {
+      "import": "./dist/control-plane-client.js",
+      "types": "./dist/control-plane-client.d.ts"
+    },
     "./admission-settings": {
       "import": "./dist/admission-settings.js",
       "types": "./dist/admission-settings.d.ts"

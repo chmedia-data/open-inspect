@@ -18,6 +18,7 @@ on:
       - "packages/github-bot/**"
       - "packages/linear-bot/**"
       - "packages/mcp-server/**"
+      - "packages/cli/**"
       - "packages/preview/**"
       - "packages/sandbox-runtime/**"
       - "packages/sandbox-images/**"
@@ -59,6 +60,7 @@ on:
       - "packages/github-bot/**"
       - "packages/linear-bot/**"
       - "packages/mcp-server/**"
+      - "packages/cli/**"
       - "packages/preview/**"
       - "packages/sandbox-runtime/**"
       - "packages/sandbox-images/**"
@@ -406,3 +408,31 @@ jobs:
 
       - name: Build MCP server
         run: npm run build -w @open-inspect/mcp-server
+
+  test-cli:
+    name: Test (oi CLI)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared package
+        run: npm run build -w @open-inspect/shared
+
+      - name: Run CLI tests
+        run: npm test -w @open-inspect/cli
+
+      - name: Build CLI
+        run: npm run build -w @open-inspect/cli
