@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { PERSONAL_ACCESS_TOKEN_PREFIX } from "@open-inspect/shared/types/personal-access-tokens";
-import { ControlPlaneClient, ControlPlaneError } from "./client";
+import { PERSONAL_ACCESS_TOKEN_PREFIX } from "./types/personal-access-tokens";
+import { ControlPlaneClient, ControlPlaneError } from "./control-plane-client";
 
 const TOKEN = `${PERSONAL_ACCESS_TOKEN_PREFIX}${"a".repeat(64)}`;
 const BASE_URL = "https://control-plane.example.com";
@@ -74,6 +74,35 @@ describe("ControlPlaneClient", () => {
     const client = new ControlPlaneClient({ baseUrl: BASE_URL, token: TOKEN });
 
     await expect(client.get("/sessions")).rejects.toThrow(/ECONNREFUSED/);
+  });
+
+  it("marks a transport failure unreachable and names the code Node keeps on its cause", async () => {
+    fetchMock.mockRejectedValue(
+      new TypeError("fetch failed", {
+        cause: Object.assign(new Error("x"), { code: "ECONNREFUSED" }),
+      })
+    );
+    const client = new ControlPlaneClient({ baseUrl: BASE_URL, token: TOKEN });
+
+    const error = await client.get("/sessions").catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ControlPlaneError);
+    expect((error as ControlPlaneError).reason).toBe("unreachable");
+    expect((error as ControlPlaneError).message).toMatch(/fetch failed \(ECONNREFUSED\)/);
+  });
+
+  it("marks an error status as an http refusal and a configuration problem as config", async () => {
+    fetchMock.mockImplementation(async () => new Response("nope", { status: 403 }));
+    const client = new ControlPlaneClient({ baseUrl: BASE_URL, token: TOKEN });
+
+    const error = await client.get("/sessions").catch((caught: unknown) => caught);
+    expect((error as ControlPlaneError).reason).toBe("http");
+    expect(() => new ControlPlaneClient({ baseUrl: "not a url", token: TOKEN })).toThrow(
+      expect.objectContaining({ reason: "config" })
+    );
+  });
+
+  it("exposes the normalized origin it talks to", () => {
+    expect(new ControlPlaneClient({ baseUrl: `${BASE_URL}/`, token: TOKEN }).origin).toBe(BASE_URL);
   });
 
   it.each(["GET", "POST"])("does not dispatch an already-cancelled %s", async (method) => {
@@ -166,7 +195,12 @@ describe("ControlPlaneClient", () => {
         )
     );
 
-    await expect(client.get("/sessions")).rejects.toThrow(/timed out after 50ms/);
+    await expect(client.get("/sessions")).rejects.toThrow(
+      expect.objectContaining({
+        reason: "timeout",
+        message: expect.stringMatching(/timed out after 50ms/),
+      })
+    );
   });
 
   it("refuses an oversized body instead of buffering it, and says so", async () => {

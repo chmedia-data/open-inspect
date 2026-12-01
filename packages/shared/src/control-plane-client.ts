@@ -1,5 +1,5 @@
 /**
- * Control-plane client for the MCP server.
+ * Control-plane client for local tools that act as a user: the MCP server and the `oi` CLI.
  *
  * Authenticates with a personal access token the user issued to themselves in the web UI. The
  * control plane resolves it to that user and narrows the user's permissions to the token's grant,
@@ -10,20 +10,32 @@
  * loopback host where nothing leaves the machine, and redirects are refused rather than followed.
  */
 
-import { isPersonalAccessTokenFormat } from "@open-inspect/shared/types/personal-access-tokens";
+import { isPersonalAccessTokenFormat } from "./types/personal-access-tokens";
 
 /** Longest control-plane response this client will buffer. */
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
+/**
+ * Why a request failed, so a caller can say what to do about it without parsing the message:
+ * `config` (bad URL or token, nothing was sent), `unreachable` (no answer at the transport level,
+ * such as a refused connection or a down tunnel), `timeout`, `http` (the control plane answered
+ * with an error status), or `response` (it answered with something this client cannot read).
+ */
+export type ControlPlaneErrorReason = "config" | "unreachable" | "timeout" | "http" | "response";
+
 export class ControlPlaneError extends Error {
+  readonly reason: ControlPlaneErrorReason;
+
   constructor(
     message: string,
-    readonly status: number | null
+    readonly status: number | null,
+    reason?: ControlPlaneErrorReason
   ) {
     super(message);
     this.name = "ControlPlaneError";
+    this.reason = reason ?? (status === null ? "config" : "http");
   }
 }
 
@@ -132,6 +144,11 @@ export class ControlPlaneClient {
     this.timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
+  /** The control plane this client talks to, normalized, for naming it in messages. */
+  get origin(): string {
+    return this.baseUrl;
+  }
+
   /** Bind every HTTP step of one tool call without affecting concurrent calls. */
   withSignal(signal: AbortSignal): ControlPlaneClient {
     return new ControlPlaneClient(
@@ -171,7 +188,8 @@ export class ControlPlaneClient {
     } catch {
       throw new ControlPlaneError(
         `${method} ${path} returned non-JSON: ${body.slice(0, 200)}`,
-        status
+        status,
+        "response"
       );
     }
   }
@@ -216,12 +234,18 @@ export class ControlPlaneClient {
       this.signal?.throwIfAborted();
       // A cap breach already says exactly what happened; rewrapping it would hide that.
       if (cause instanceof ControlPlaneError) throw cause;
-      const reason = controller.signal.aborted
-        ? `timed out after ${this.timeoutMs}ms`
-        : cause instanceof Error
-          ? cause.message
-          : String(cause);
-      throw new ControlPlaneError(`${method} ${path} failed: ${reason}`, null);
+      if (controller.signal.aborted) {
+        throw new ControlPlaneError(
+          `${method} ${path} failed: timed out after ${this.timeoutMs}ms`,
+          null,
+          "timeout"
+        );
+      }
+      throw new ControlPlaneError(
+        `${method} ${path} failed: ${describeTransportFailure(cause)}`,
+        null,
+        "unreachable"
+      );
     } finally {
       clearTimeout(timer);
     }
@@ -262,7 +286,8 @@ async function readCapped(response: Response): Promise<string> {
       if (total > MAX_RESPONSE_BYTES) {
         throw new ControlPlaneError(
           `response exceeded ${MAX_RESPONSE_BYTES} bytes; narrow the request (a limit, or a single session)`,
-          response.status
+          response.status,
+          "response"
         );
       }
       text += decoder.decode(value, { stream: true });
@@ -272,4 +297,18 @@ async function readCapped(response: Response): Promise<string> {
     void reader.cancel().catch(() => {});
   }
   return text + decoder.decode();
+}
+
+/**
+ * Node's `fetch` reports every transport failure as "fetch failed" and keeps the useful part, such
+ * as `ECONNREFUSED`, on `cause`. Name it, so a refused connection reads differently from a DNS miss.
+ */
+function describeTransportFailure(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const cause: unknown = error.cause;
+  const code =
+    typeof cause === "object" && cause !== null && "code" in cause ? cause.code : undefined;
+  return typeof code === "string" && !error.message.includes(code)
+    ? `${error.message} (${code})`
+    : error.message;
 }
