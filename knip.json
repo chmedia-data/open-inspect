@@ -46,6 +46,9 @@
       "entry": ["src/index.ts"],
       "project": ["src/**/*.ts"]
     },
+    "packages/cli": {
+      "project": ["src/**/*.ts"]
+    },
     "packages/slack-bot": {
       "project": ["src/**/*.ts"]
     },

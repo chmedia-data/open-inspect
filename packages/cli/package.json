@@ -1,0 +1,27 @@
+{
+  "name": "@open-inspect/cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "oi: start, follow, continue and sync Open-Inspect sessions from the terminal through a personal access token",
+  "type": "module",
+  "bin": {
+    "oi": "dist/index.js"
+  },
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --format=esm --outfile=dist/index.js --platform=node --target=node24 --banner:js=\"#!/usr/bin/env node\"",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src/"
+  },
+  "dependencies": {
+    "@open-inspect/shared": "file:../shared"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@vitest/coverage-v8": "^4.1.12",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.7.2",
+    "vitest": "^4.1.12"
+  }
+}
