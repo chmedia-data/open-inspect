@@ -38,3 +38,9 @@ async def test_manual_variants_available_when_switching_from_adaptive_model(reas
                 "max": {"thinking": {"type": "enabled", "budgetTokens": 31_999}},
             }
         }
+
+
+async def test_declares_bedrock_models_missing_from_opencode_catalog(reasoning_config):
+    ergo = reasoning_config["provider"]["amazon-bedrock"]["models"]["global.amazon.ergo-1.0"]
+    assert ergo["tool_call"] is True
+    assert ergo["limit"] == {"context": 1_000_000, "output": 131_072}

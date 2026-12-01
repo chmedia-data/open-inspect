@@ -29,6 +29,17 @@ if TYPE_CHECKING:
 _LOG_FORWARD_STREAM_LIMIT_BYTES = 1024 * 1024
 AGENT_TOOLS_GATED_ON_ENV = {"slack-notify.js": "AGENT_SLACK_NOTIFY_ENABLED"}
 AGENT_TOOLS_REQUIRING_REPOSITORY: set[str] = set()
+# Bedrock models in the shared catalog that OpenCode's models.dev catalog does
+# not list yet. OpenCode rejects an unlisted model id before calling Bedrock,
+# so each is declared here. Limits come from the Bedrock model card. Drop an
+# entry once models.dev lists the model.
+BEDROCK_MODELS_MISSING_FROM_CATALOG: dict[str, dict[str, Any]] = {
+    "global.amazon.ergo-1.0": {
+        "name": "Ergo 1.0",
+        "tool_call": True,
+        "limit": {"context": 1_000_000, "output": 131_072},
+    },
+}
 
 
 def resolve_opencode_global_config_dir() -> Path:
@@ -421,7 +432,8 @@ class OpenCodeServer:
                             "claude-opus-4-5",
                         )
                     }
-                }
+                },
+                "amazon-bedrock": {"models": dict(BEDROCK_MODELS_MISSING_FROM_CATALOG)},
             },
         }
 

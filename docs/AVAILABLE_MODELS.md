@@ -237,3 +237,4 @@ Global inference profiles: AWS may serve a request from any region.
 | `amazon-bedrock/global.moonshotai.kimi-k3`   | Kimi K3       | Bedrock global | Not supported     | N/A            |
 | `amazon-bedrock/global.xai.grok-4.7`         | Grok 4.7      | Bedrock global | Not supported     | N/A            |
 | `amazon-bedrock/global.xai.grok-4.6`         | Grok 4.6      | Bedrock global | Not supported     | N/A            |
+| `amazon-bedrock/global.amazon.ergo-1.0`      | Ergo 1.0      | Bedrock global | Not supported     | N/A            |
