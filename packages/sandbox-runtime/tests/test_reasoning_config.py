@@ -44,3 +44,11 @@ async def test_declares_bedrock_models_missing_from_opencode_catalog(reasoning_c
     ergo = reasoning_config["provider"]["amazon-bedrock"]["models"]["global.amazon.ergo-1.0"]
     assert ergo["tool_call"] is True
     assert ergo["limit"] == {"context": 1_000_000, "output": 131_072}
+    assert ergo["cost"] == {"input": 1.0, "output": 3.0, "cache_read": 0.03, "cache_write": 1.25}
+
+
+async def test_every_bedrock_model_missing_from_catalog_is_priced(reasoning_config):
+    # OpenCode prices a step at 0 when the model carries no cost.
+    for model_id, model in reasoning_config["provider"]["amazon-bedrock"]["models"].items():
+        assert model["cost"]["input"] > 0, model_id
+        assert model["cost"]["output"] > 0, model_id
