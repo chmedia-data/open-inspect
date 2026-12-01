@@ -521,6 +521,11 @@ export const MODEL_CATALOG = [
         name: "Grok 4.6",
         description: "Bedrock global",
       },
+      {
+        id: "amazon-bedrock/global.amazon.ergo-1.0",
+        name: "Ergo 1.0",
+        description: "Bedrock global",
+      },
     ],
   },
 ] as const satisfies readonly ModelCatalogGroup[];
