@@ -31,13 +31,20 @@ AGENT_TOOLS_GATED_ON_ENV = {"slack-notify.js": "AGENT_SLACK_NOTIFY_ENABLED"}
 AGENT_TOOLS_REQUIRING_REPOSITORY: set[str] = set()
 # Bedrock models in the shared catalog that OpenCode's models.dev catalog does
 # not list yet. OpenCode rejects an unlisted model id before calling Bedrock,
-# so each is declared here. Limits come from the Bedrock model card. Drop an
-# entry once models.dev lists the model.
+# so each is declared here. Limits come from the Bedrock model card. OpenCode
+# prices each step from `cost` (USD per million tokens) and records 0 without
+# it, so every entry needs one. Drop an entry once models.dev lists the model.
 BEDROCK_MODELS_MISSING_FROM_CATALOG: dict[str, dict[str, Any]] = {
     "global.amazon.ergo-1.0": {
         "name": "Ergo 1.0",
         "tool_call": True,
         "limit": {"context": 1_000_000, "output": 131_072},
+        # AWS Price List API (AmazonBedrock, model "Amazon Ergo 1.0", service
+        # tier global-standard, published 2026-12-01, read 2026-12-01): input
+        # $0.001, output $0.003, cache read $0.00003 and 30-minute cache write
+        # $0.00125 per 1K tokens, the same in every region. The Vercel and
+        # OpenRouter listings on models.dev show the same prices.
+        "cost": {"input": 1.0, "output": 3.0, "cache_read": 0.03, "cache_write": 1.25},
     },
 }
 
