@@ -9,7 +9,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { ZodRawShapeCompat } from "@modelcontextprotocol/sdk/server/zod-compat.js";
-import { ControlPlaneClient, ControlPlaneError } from "@open-inspect/shared/control-plane-client";
+import { ControlPlaneClient, ControlPlaneError } from "./client";
 import { TOOLS } from "./tools";
 
 function requireEnv(name: string): string {

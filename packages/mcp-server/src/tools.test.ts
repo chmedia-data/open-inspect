@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { MAX_AUTOMATION_NAME_LENGTH } from "@open-inspect/shared/types/automations";
 import { z } from "zod";
-import type { ControlPlaneClient } from "@open-inspect/shared/control-plane-client";
+import type { ControlPlaneClient } from "./client";
 import { TOOLS, type ToolDefinition } from "./tools";
 
 function tool(name: string): ToolDefinition {

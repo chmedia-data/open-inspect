@@ -41,7 +41,7 @@ import {
   skillSchema,
 } from "@open-inspect/shared/types/skills";
 import { z } from "zod";
-import type { ControlPlaneClient } from "@open-inspect/shared/control-plane-client";
+import type { ControlPlaneClient } from "./client";
 
 /**
  * Page caps, matching what the control-plane handlers themselves enforce.
