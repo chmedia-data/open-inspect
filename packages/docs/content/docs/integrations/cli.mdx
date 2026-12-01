@@ -1,0 +1,59 @@
+---
+title: Terminal CLI (oi)
+description: Start a session on the repository you are in, watch it work, continue it, and pull its changes into your checkout, from the terminal with a personal access token.
+audience: user
+owner: integrations
+status: published
+lastReviewed: "2026-12-01"
+relatedCode:
+  - packages/cli/README.md
+  - packages/cli/src/commands.ts
+  - packages/cli/src/follow.ts
+  - packages/cli/src/sync.ts
+  - packages/shared/src/control-plane-client.ts
+---
+
+`oi` is a small command-line client for OpenInspect. From a checkout of a repository you can start a session on it, follow the agent's progress in the terminal, send follow-up prompts, stop it, and apply the agent's changes to your working tree. It runs on your machine and authenticates with a [personal access token](/integrations/personal-access-tokens), like the [MCP server](/integrations/mcp-server).
+
+## Set it up
+
+1. Create a token under **Settings › Access tokens**. To use every command, grant **Read sessions**, **Create sessions**, **Collaborate in sessions**, **Manage session lifecycle**, and **Use repositories**. Following, listing and syncing need only **Read sessions**.
+2. Build it from a checkout of the repository and put `packages/cli/dist/index.js` on your `PATH` as `oi`:
+
+   ```bash
+   npm run build -w @open-inspect/shared
+   npm run build -w @open-inspect/cli
+   ```
+
+3. Point it at your control plane:
+
+   ```bash
+   export OPEN_INSPECT_CONTROL_PLANE_URL=https://<your-control-plane>
+   export OPEN_INSPECT_TOKEN=oi_pat_...   # or save it in ~/.config/open-inspect/token (chmod 600)
+   ```
+
+The control plane URL must use `https://`; plain `http://` is accepted only for a loopback address such as `localhost`. `oi` never prints the token.
+
+## Use it
+
+```bash
+oi run "make the flaky retry test deterministic"   # start on this repository and branch, and follow
+oi follow <session>                                 # watch a running session; Ctrl-C detaches
+oi send <session> "now add a changelog entry"       # continue it
+oi stop <session>                                   # stop the running prompt
+oi ls                                               # recent sessions
+oi models                                           # models you can pass to --model
+oi sync <session>                                   # apply the session's changes here
+```
+
+`oi run` uses the repository your current branch's remote points to and starts from the same branch on that remote. Commits you have not pushed and uncommitted edits stay on your machine; `oi run` says so when there are any. Choose the agent with `--model`, `--harness` and `--reasoning`, or target another repository with `--repo owner/name` and `--branch`.
+
+`oi follow` prints the agent's text as it arrives, one line per tool call, and the outcome with its duration and cost. It exits with status 1 when the prompt fails, so you can use it in scripts. Pressing Ctrl-C only stops watching; the session keeps running.
+
+`oi sync` applies the session's changes to your working tree and lists every file it changed. The first sync applies the session's whole diff against the commit it started from; later syncs apply only what the agent changed since your last sync. A change that conflicts with one of yours is left in the file with conflict markers, as after a `git merge`, and reported. The changes are staged, so review them with `git diff --cached`. `oi sync` refuses to run on uncommitted changes unless you pass `--force`, and it cannot apply binary files, which it lists as skipped.
+
+Every command takes `--json` for scripting. Run `oi --help` for every option.
+
+## If it cannot connect
+
+When the control plane does not answer, `oi` says which URL it tried and exits with status 3. If you reach your control plane through a tunnel or port forward, check that it is running.
