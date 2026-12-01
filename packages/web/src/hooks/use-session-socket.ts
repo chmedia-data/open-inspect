@@ -61,6 +61,8 @@ interface UseSessionSocketReturn {
   sessionState: SessionState | null;
   /** Why the sandbox last failed, when the control plane reported a reason. */
   sandboxError: string | null;
+  /** Why the last launch failed while the control plane retries it on its own. */
+  launchRetryReason: string | null;
   /** The latest sandbox boot: its last phase and completed-phase timings. */
   boot: SessionSocketState["boot"];
   messages: Message[];
@@ -81,6 +83,8 @@ interface UseSessionSocketReturn {
   cancelPrompt: (messageId: string) => Promise<CancelPromptResult>;
   stopExecution: () => void;
   recoverShutdown: (action: ShutdownRecoveryAction) => Promise<ShutdownRecoveryResult>;
+  /** Ask the control plane to start a sandbox that failed to start; false when not sent. */
+  retrySandbox: () => boolean;
   sendTyping: () => void;
   reconnect: () => void;
   loadOlderEvents: () => void;
@@ -470,6 +474,12 @@ export function useSessionSocket(
     send({ type: "typing" });
   }, [isOpen, send]);
 
+  // Fire and forget: the outcome arrives as sandbox status, like any start.
+  const retrySandbox = useCallback(() => {
+    if (!isOpen() || !subscribedRef.current) return false;
+    return send({ type: "retry_sandbox" });
+  }, [isOpen, send]);
+
   const { hasMoreHistory, loadingHistory, cursor } = state;
   const loadOlderEvents = useCallback(() => {
     if (!isOpen() || !subscribedRef.current) return;
@@ -502,6 +512,7 @@ export function useSessionSocket(
     capabilities: transport.sessionGone ? resolveSessionCapabilities(undefined) : capabilities,
     sessionState,
     sandboxError: state.sandboxError,
+    launchRetryReason: state.launchRetryReason,
     boot: state.boot,
     messages: NO_MESSAGES,
     events: state.events,
@@ -515,6 +526,7 @@ export function useSessionSocket(
     cancelPrompt,
     stopExecution,
     recoverShutdown,
+    retrySandbox,
     sendTyping,
     reconnect,
     loadOlderEvents,

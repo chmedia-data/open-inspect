@@ -7,6 +7,7 @@ import { SessionIndexStore } from "../../src/db/session-index";
 import { TeamMembershipStore } from "../../src/db/team-memberships";
 import { cleanD1Tables } from "./cleanup";
 import {
+  acceptSandboxCreates,
   initNamedSession,
   initNamedSessionDO,
   seedSandboxAuth,
@@ -936,6 +937,8 @@ describe("Child session operations (list, get, cancel)", () => {
       const { pName, childName, childStub, sandboxToken, store } = await setupParentAndChild();
       await queryDO(childStub, "UPDATE session SET status = ?", status);
       await store.updateStatus(childName, status as "completed" | "failed");
+      // The resumed prompt must wait on a launch rather than fail with it.
+      acceptSandboxCreates();
 
       const res = await SELF.fetch(
         `https://test.local/sessions/${pName}/children/${childName}/prompt`,

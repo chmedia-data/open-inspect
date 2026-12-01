@@ -564,9 +564,20 @@ If the circuit breaker opened:
 service="control-plane" component="lifecycle-manager" msg="Circuit breaker open"
 ```
 
-The breaker counts attempts that fail before a prompt is dispatched to the sandbox: a
-`sandbox.spawn` error the provider classified as permanent (or that had no classification; transient
-errors are not counted), a `sandbox.connecting_timeout`, a `sandbox.boot_budget`, a
+What the user sees: a failed launch is reported as `sandbox_error` (persisted as the sandbox row's
+`last_spawn_error`, shown as a banner on the session with a Retry button). A transient provider
+error is retried automatically (`sandbox_error` with `retrying: true`, logged as
+`event="sandbox.launch_failure_charged" retrying=true`) while the breaker admits launches. Any other
+launch failure, or one that opens the breaker, fails every pending prompt with the same short reason
+(`prompt.dispatch outcome="failed" reason="sandbox_launch_failed"`), so `get_session_messages`
+returns them as `failed` with `errorMessage` and the timeline shows the prompt and why it did not
+run. The reason is the provider's message reduced to one line and scrubbed of credential-shaped
+text; the full error stays in the `sandbox.spawn` log line. Retry, or a new prompt, resets the
+breaker of a failed sandbox and starts a fresh launch in the same session.
+
+The breaker counts attempts that fail before a prompt is dispatched to the sandbox: any
+`sandbox.spawn` error (transient ones too, since they are retried automatically and the breaker
+bounds that chain), a `sandbox.connecting_timeout`, a `sandbox.boot_budget`, a
 `sandbox.heartbeat_stale` while still `spawning` or `connecting`, or a fatal runtime report
 (`sandbox.fatal_runtime_error`). Dispatching a prompt clears the count; a connected bridge on its
 own does not. A fatal runtime report is the one failure that is not confined to the pre-dispatch

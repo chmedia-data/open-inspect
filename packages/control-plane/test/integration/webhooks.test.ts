@@ -11,7 +11,7 @@ import { hashApiKey } from "../../src/auth/webhook-key";
 import { encryptToken } from "../../src/auth/crypto";
 import { cleanD1Tables } from "./cleanup";
 import { fetchRuns } from "./run-helpers";
-import { queryDO, seedActiveUser } from "./helpers";
+import { acceptSandboxCreates, queryDO, seedActiveUser } from "./helpers";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -648,6 +648,8 @@ describe("POST /webhooks/automation/:id", () => {
     });
 
     it("finds a legacy retry after a newer session starts and conditions change", async () => {
+      // The session's runs stay in flight on a launched sandbox.
+      acceptSandboxCreates();
       const automation = await createWebhookAutomation();
       const { invocationId, sessionId } = await startSession(automation);
       const followUp = { sessionKey: "card-1", idempotencyKey: "event-2", step: "second" };
@@ -796,6 +798,8 @@ describe("POST /webhooks/automation/:id", () => {
     });
 
     it("returns the derived status with only run IDs, statuses, and session IDs", async () => {
+      // The run stays in flight on a launched sandbox.
+      acceptSandboxCreates();
       const automation = await createWebhookAutomation();
       const { invocationId } = await postWebhook(automation.id, { action: "deploy" });
       await env.DB.prepare(

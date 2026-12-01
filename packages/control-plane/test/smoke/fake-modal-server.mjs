@@ -69,6 +69,8 @@ export async function startFakeModalServer({
   const BRIDGE_REPLY = reply;
   let closing = false;
   let holdTurns = false;
+  /** While set, every create answers HTTP 404, the way a host missing its sandbox image does. */
+  let failCreates = false;
   /** @type {Map<string, { socket: WebSocket; heartbeat: ReturnType<typeof setInterval> | undefined }>} */
   const bridges = new Map();
   /** @type {Set<ReturnType<typeof setTimeout>>} */
@@ -112,6 +114,8 @@ export async function startFakeModalServer({
     /** @type {Array<{ messageId: string; content: string }>} */
     promptsReceived: [],
     snapshots: 0,
+    /** Creates refused while `/__smoke/fail-creates` was in effect. */
+    failedCreates: 0,
     rejectedTokens: 0,
     preservations: 0,
     restores: 0,
@@ -394,10 +398,22 @@ export async function startFakeModalServer({
     holdTurns = false;
     for (const turn of [...pendingTurns.values()]) turn.finish();
   };
-  /** The driver's control surface, so a test in another process can pace turns. */
+  /** The driver's control surface, so a test in another process can pace turns or fail starts. */
   const CONTROLS = new Map([
     ["/__smoke/hold", holdTurnsNow],
     ["/__smoke/release", releaseTurnsNow],
+    [
+      "/__smoke/fail-creates",
+      () => {
+        failCreates = true;
+      },
+    ],
+    [
+      "/__smoke/heal-creates",
+      () => {
+        failCreates = false;
+      },
+    ],
   ]);
 
   const server = createServer((req, res) => {
@@ -430,6 +446,13 @@ export async function startFakeModalServer({
       state.rejectedTokens += 1;
       log("auth.rejected", { path });
       sendJson(res, 401, { success: false, error: "Invalid internal token" });
+      return;
+    }
+
+    if (failCreates && path === "/api-create-sandbox") {
+      state.failedCreates += 1;
+      log("create_sandbox.refused", { path });
+      sendJson(res, 404, { success: false, error: "No such image" });
       return;
     }
 

@@ -43,6 +43,7 @@ export interface SessionClientCommands<Connection, Client extends ConnectedClien
   stopExecution: () => Promise<void>;
   recoverShutdown: (action: RecoverShutdownCommand["action"]) => Promise<void>;
   notifyTyping: () => Promise<void>;
+  retrySandbox: () => Promise<void>;
   updatePresence: (client: Client, message: ClientPresence) => void;
   getHistoryPage: (message: {
     cursor: NonNullable<FetchHistory["cursor"]>;
@@ -178,6 +179,11 @@ export class SessionMessageRouter<Connection, Client extends ConnectedClient> {
         case "typing":
           if (!(await this.authorizeCommand(connection, client, "collaborate"))) break;
           await this.deps.clientCommands.notifyTyping();
+          break;
+        case "retry_sandbox":
+          // The same permission that sending a prompt, which also starts one, needs.
+          if (!(await this.authorizeCommand(connection, client, "collaborate"))) break;
+          await this.deps.clientCommands.retrySandbox();
           break;
         case "fetch_history":
           if (!this.canFetchHistory(connection, client, data)) break;

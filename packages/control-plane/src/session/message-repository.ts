@@ -231,6 +231,14 @@ export class MessageRepository {
     return rows[0] ?? null;
   }
 
+  /** Every pending message, oldest first: the order they would dispatch in. */
+  listPendingMessages(): MessageRow[] {
+    const result = this.sql.exec(
+      `SELECT * FROM messages WHERE status = 'pending' ORDER BY created_at ASC, rowid ASC`
+    );
+    return parseMessageRows(result.toArray());
+  }
+
   getMessageById(messageId: string): MessageRow | null {
     const result = this.sql.exec(`SELECT * FROM messages WHERE id = ? LIMIT 1`, messageId);
     return parseMessageRows(result.toArray())[0] ?? null;
@@ -458,10 +466,16 @@ export class MessageRepository {
     });
   }
 
+  /**
+   * `userMessageEvent` records a prompt that never started in the timeline,
+   * ahead of its completion, so a failure is shown with what it was for. A
+   * prompt that started already has its event and keeps it.
+   */
   recordMessageCompletion(
     event: ExecutionCompleteEvent,
     completedAt: number,
-    expectedStatus: "pending" | "processing"
+    expectedStatus: "pending" | "processing",
+    userMessageEvent?: Extract<SandboxEvent, { type: "user_message" }>
   ): RecordedMessageCompletion | null {
     return this.transactionSync(() => {
       const result = this.sql.exec(
@@ -480,6 +494,15 @@ export class MessageRepository {
         event.success ? null : (event.error ?? null),
         event.messageId
       );
+      if (userMessageEvent) {
+        this.eventRepository.createEventIfAbsent({
+          id: `user_message:${event.messageId}`,
+          type: "user_message",
+          data: JSON.stringify(userMessageEvent),
+          messageId: event.messageId,
+          createdAt: completedAt,
+        });
+      }
       this.eventRepository.upsertExecutionCompleteEvent(event.messageId, event, completedAt);
 
       return {

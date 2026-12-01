@@ -8,6 +8,7 @@ import { TeamRepositoryGrantStore } from "../../src/db/team-repository-grants";
 import { GitHubSourceControlProvider } from "../../src/source-control/providers/github-provider";
 import { cleanD1Tables } from "./cleanup";
 import {
+  acceptSandboxCreates,
   initNamedSessionDO,
   queryDO,
   seedActiveUser,
@@ -149,6 +150,8 @@ describe("POST /sessions/:parentId/children — spawn child", () => {
       canonicalUserId: "canonical-abc123",
       scmLogin: "acmedev",
     });
+    // The child's first prompt must wait on a launch rather than fail with it.
+    acceptSandboxCreates();
 
     const res = await routeRequest(
       new Request(`https://test.local/sessions/${parentName}/children`, {

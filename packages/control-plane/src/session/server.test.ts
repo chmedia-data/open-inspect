@@ -58,6 +58,7 @@ function createHarness() {
     stopExecution: vi.fn(async () => undefined),
     recoverShutdown: vi.fn(async () => undefined),
     notifyTyping: vi.fn(async () => undefined),
+    retrySandbox: vi.fn(async () => undefined),
     updatePresence: vi.fn(),
     getHistoryPage: vi.fn(() => ({ items: [], hasMore: false, cursor: null })),
     authorize: vi.fn(async () => ({ kind: "allowed" as const })),
@@ -300,6 +301,7 @@ describe("SessionServer", () => {
       callback: "recoverShutdown",
     },
     { type: "typing", message: { type: "typing" }, callback: "notifyTyping" },
+    { type: "retry_sandbox", message: { type: "retry_sandbox" }, callback: "retrySandbox" },
     {
       type: "presence",
       message: { type: "presence", status: "idle" },

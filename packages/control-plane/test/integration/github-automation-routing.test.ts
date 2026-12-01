@@ -12,7 +12,7 @@ import { TeamRepositoryGrantStore } from "../../src/db/team-repository-grants";
 import { createScheduler as createAutomationScheduler } from "../../src/scheduler/factory";
 import * as sessionInitialization from "../../src/session/initialize";
 import { cleanD1Tables } from "./cleanup";
-import { queryDO, seedActiveUser, sqlDatabase } from "./helpers";
+import { acceptSandboxCreates, queryDO, seedActiveUser, sqlDatabase } from "./helpers";
 import { ownershipRequest, seedGrant, seedTeam } from "./ownership-test-helpers";
 import { fetchRuns, makeRunRow, seedRun } from "./run-helpers";
 
@@ -317,6 +317,8 @@ describe("GitHub automation routing (real D1 and SessionDO)", () => {
   );
 
   it("fans out by numeric ID across granted teams and workspace, recording revoked grants once", async () => {
+    // Runs stay in flight on a launched sandbox, which the redelivery below relies on.
+    acceptSandboxCreates();
     await seedGrant(TEAM_A, STORED_REPOSITORY);
     await seedGrant(TEAM_B, "installation");
     await revokeGrant(TEAM_C);
@@ -558,6 +560,8 @@ describe("GitHub automation routing (real D1 and SessionDO)", () => {
 
   it("rejects repeated version churn without claiming the trigger and allows redelivery", async () => {
     const id = "auto-github-version-churn";
+    // Runs stay in flight on a launched sandbox, which the redelivery below relies on.
+    acceptSandboxCreates();
     await saveAutomation(id, TEAM_A, EXECUTOR_A);
     await seedGrant(TEAM_A, STORED_REPOSITORY);
     const stableId = "auto-github-stable-team";

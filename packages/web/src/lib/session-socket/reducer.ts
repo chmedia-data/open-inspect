@@ -44,6 +44,14 @@ export interface SessionSocketState {
    */
   sandboxError: string | null;
   /**
+   * Why the last launch attempt failed while the control plane retries it on
+   * its own (`sandbox_error` with `retrying`). Unlike `sandboxError` it
+   * outlives the start of the next attempt, so the retry reads as "failed,
+   * retrying" rather than an ordinary start; it ends when an attempt gets
+   * past the provider or the failure becomes final.
+   */
+  launchRetryReason: string | null;
+  /**
    * The latest sandbox boot: its last reported phase and the durations of
    * its completed phases. Seeded by the snapshot, advanced by live
    * `boot_progress` events. The phase is kept through `failed` so the
@@ -67,8 +75,17 @@ export const initialSessionSocketState: SessionSocketState = {
   cursor: null,
   promptQueue: [],
   sandboxError: null,
+  launchRetryReason: null,
   boot: null,
 };
+
+/** Statuses an automatic launch retry passes through before the provider accepts it. */
+const LAUNCH_RETRY_STATUSES: ReadonlySet<string> = new Set([
+  "pending",
+  "warming",
+  "spawning",
+  "failed",
+]);
 
 export type SessionSocketAction =
   /** Refreshed HTTP scope/authorization; streamed content remains authoritative. */
@@ -214,6 +231,7 @@ function reduceServerMessage(
         loadingHistory: false,
         promptQueue: message.promptQueue,
         sandboxError: message.spawnError ?? null,
+        launchRetryReason: null,
         boot: seedSandboxBoot(message),
       };
     }
@@ -270,6 +288,7 @@ function reduceServerMessage(
         {
           ...state,
           ...(message.status === "failed" ? {} : { sandboxError: null }),
+          ...(LAUNCH_RETRY_STATUSES.has(message.status) ? {} : { launchRetryReason: null }),
           boot: startsAttempt ? null : keepsPhase ? state.boot : endBootPhase(state.boot),
         },
         (prev) => ({
@@ -282,11 +301,18 @@ function reduceServerMessage(
     }
 
     case "sandbox_error":
-      return updateSessionState({ ...state, sandboxError: message.error }, (prev) => ({
-        ...prev,
-        sandboxStatus: "failed",
-        ...CLEARED_SANDBOX_RUNTIME_STATE,
-      }));
+      return updateSessionState(
+        {
+          ...state,
+          sandboxError: message.error,
+          launchRetryReason: message.retrying ? message.error : null,
+        },
+        (prev) => ({
+          ...prev,
+          sandboxStatus: "failed",
+          ...CLEARED_SANDBOX_RUNTIME_STATE,
+        })
+      );
 
     case "tunnel_urls":
       return updateSessionState(state, (prev) => ({ ...prev, tunnelUrls: message.urls }));

@@ -352,9 +352,11 @@ describe("pending VM reference recovery", () => {
     expect(createSandbox).not.toHaveBeenCalled();
     expect(sandbox.modal_sandbox_id).toBe("sandbox-testowner-testrepo-123");
     expect(sandbox.last_spawn_error).toMatch(/stop|visible/i);
+    // The preflight failure is transient, so the session retries it.
     expect(fixture.broadcaster.messages).toContainEqual({
       type: "sandbox_error",
       error: sandbox.last_spawn_error,
+      retrying: true,
     });
   });
 

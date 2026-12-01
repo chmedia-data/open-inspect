@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { env, SELF } from "cloudflare:test";
 import {
   sessionMemorySelectionStatusSchema,
@@ -535,9 +535,16 @@ describe("child sessions spawned through the route", () => {
     await queryDO(
       stub,
       `UPDATE messages SET status = CASE WHEN content = 'Follow up' THEN 'processing' ELSE 'completed' END,
-         started_at = COALESCE(started_at, ?)`,
+         started_at = COALESCE(started_at, ?), error_message = NULL`,
       Date.now()
     );
+    // The test spawn always fails, which fails the prompts it was for and the
+    // session with them; a session processing a prompt is active. Wait for
+    // that failure to reach the index first, so it cannot land after this.
+    const index = new SessionIndexStore(env.DB);
+    await vi.waitFor(async () => expect((await index.get(childId))?.status).toBe("failed"));
+    await queryDO(stub, "UPDATE session SET status = 'active'");
+    await env.DB.prepare("UPDATE sessions SET status = 'active' WHERE id = ?").bind(childId).run();
     return SELF.fetch(`${BASE}/sessions/${childId}/sandbox-memory`, {
       method: "POST",
       headers: { Authorization: `Bearer token-${childId}`, "Content-Type": "application/json" },

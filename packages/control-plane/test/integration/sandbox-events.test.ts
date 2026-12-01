@@ -2,6 +2,7 @@ import { env } from "cloudflare:test";
 import { describe, it, expect, vi } from "vitest";
 import { SessionIndexStore } from "../../src/db/session-index";
 import {
+  acceptSandboxCreates,
   initNamedSession,
   initSession,
   openSandboxWs,
@@ -745,6 +746,7 @@ describe("POST /internal/sandbox-event", () => {
   });
 
   it("execution_complete keeps session active when queued messages remain", async () => {
+    acceptSandboxCreates();
     const { stub } = await initSession();
 
     const participants = await queryDO<{ id: string }>(

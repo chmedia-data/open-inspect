@@ -3,7 +3,13 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_LIFECYCLE_CONFIG } from "../../src/sandbox/lifecycle/manager";
 import type { SessionDO } from "../../src/cloudflare/durable-object";
 import { cleanD1Tables } from "./cleanup";
-import { initSession, queryDO, seedMessage, waitForSandboxStatus } from "./helpers";
+import {
+  acceptSandboxCreates,
+  initSession,
+  queryDO,
+  seedMessage,
+  waitForSandboxStatus,
+} from "./helpers";
 
 const CONNECTING_TIMEOUT_BUFFER_MS = 1_000;
 
@@ -148,6 +154,8 @@ describe("SessionDO lifecycle alarm recovery", () => {
       status: "pending",
       createdAt: Date.now() - 1000,
     });
+    // The replacement must launch for the prompt to wait on it.
+    acceptSandboxCreates();
 
     await runInSessionDO(stub, (instance: SessionDO) => instance.alarm());
 

@@ -442,36 +442,37 @@ from an HTTP 2xx.
 
 ### Client → Server Messages
 
-| Type        | Description        | Payload                     |
-| ----------- | ------------------ | --------------------------- |
-| `ping`      | Health check       | `{}`                        |
-| `subscribe` | Join session       | `{ token, clientId }`       |
-| `prompt`    | Send prompt        | `{ content, attachments? }` |
-| `stop`      | Stop execution     | `{}`                        |
-| `typing`    | User typing (warm) | `{}`                        |
-| `presence`  | Update presence    | `{ status, cursor? }`       |
+| Type            | Description                                | Payload                     |
+| --------------- | ------------------------------------------ | --------------------------- |
+| `ping`          | Health check                               | `{}`                        |
+| `subscribe`     | Join session                               | `{ token, clientId }`       |
+| `prompt`        | Send prompt                                | `{ content, attachments? }` |
+| `stop`          | Stop execution                             | `{}`                        |
+| `typing`        | User typing (warm)                         | `{}`                        |
+| `retry_sandbox` | Start a sandbox that failed to start again | `{}`                        |
+| `presence`      | Update presence                            | `{ status, cursor? }`       |
 
 ### Server → Client Messages
 
-| Type               | Description                   |
-| ------------------ | ----------------------------- |
-| `pong`             | Health check response         |
-| `subscribed`       | Confirm subscription          |
-| `prompt_queued`    | Confirm prompt queued         |
-| `sandbox_event`    | Event from sandbox            |
-| `presence_sync`    | Full presence state           |
-| `presence_update`  | Presence change               |
-| `presence_leave`   | Participant disconnected      |
-| `sandbox_spawning` | Sandbox is being created      |
-| `sandbox_warming`  | Sandbox warming               |
-| `sandbox_status`   | Sandbox status update         |
-| `sandbox_error`    | Sandbox error occurred        |
-| `sandbox_warning`  | Sandbox warning message       |
-| `sandbox_restored` | Restored from snapshot        |
-| `artifact_created` | New artifact (PR, screenshot) |
-| `snapshot_saved`   | Filesystem snapshot saved     |
-| `session_status`   | Session status change         |
-| `error`            | Error occurred                |
+| Type               | Description                                                      |
+| ------------------ | ---------------------------------------------------------------- |
+| `pong`             | Health check response                                            |
+| `subscribed`       | Confirm subscription                                             |
+| `prompt_queued`    | Confirm prompt queued                                            |
+| `sandbox_event`    | Event from sandbox                                               |
+| `presence_sync`    | Full presence state                                              |
+| `presence_update`  | Presence change                                                  |
+| `presence_leave`   | Participant disconnected                                         |
+| `sandbox_spawning` | Sandbox is being created                                         |
+| `sandbox_warming`  | Sandbox warming                                                  |
+| `sandbox_status`   | Sandbox status update                                            |
+| `sandbox_error`    | Sandbox error occurred (`retrying` when another attempt follows) |
+| `sandbox_warning`  | Sandbox warning message                                          |
+| `sandbox_restored` | Restored from snapshot                                           |
+| `artifact_created` | New artifact (PR, screenshot)                                    |
+| `snapshot_saved`   | Filesystem snapshot saved                                        |
+| `session_status`   | Session status change                                            |
+| `error`            | Error occurred                                                   |
 
 ## Development
 

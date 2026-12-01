@@ -4,6 +4,7 @@ import { handleControlPlaneHttp } from "../../src/cloudflare/http-host";
 import { createCloudflareEnv } from "../../src/cloudflare/platform";
 import { cleanD1Tables } from "./cleanup";
 import {
+  acceptSandboxCreates,
   collectMessages,
   initNamedSession,
   initSession,
@@ -198,6 +199,7 @@ describe("POST /internal/prompt", () => {
   });
 
   it("creates message row in SQLite", async () => {
+    acceptSandboxCreates();
     const { stub } = await initSession();
 
     const res = await stub.fetch("http://internal/internal/prompt", {
@@ -223,6 +225,7 @@ describe("POST /internal/prompt", () => {
   });
 
   it("persists queued prompts in FIFO order", async () => {
+    acceptSandboxCreates();
     const { stub } = await initSession();
     const enqueue = async (content: string) => {
       const response = await stub.fetch("http://internal/internal/prompt", {
@@ -269,6 +272,7 @@ describe("POST /internal/prompt", () => {
   });
 
   it("does not write a timeline event while a prompt is pending", async () => {
+    acceptSandboxCreates();
     const { stub } = await initSession();
 
     const res = await stub.fetch("http://internal/internal/prompt", {

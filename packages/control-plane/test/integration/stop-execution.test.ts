@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  acceptSandboxCreates,
   initSession,
   initNamedSession,
   queryDO,
@@ -189,6 +190,7 @@ describe("POST /internal/stop", () => {
   });
 
   it("execution_complete after stop drains the queue", async () => {
+    acceptSandboxCreates();
     const { stub } = await initSession();
 
     const participants = await queryDO<{ id: string }>(
