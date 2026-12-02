@@ -43,6 +43,19 @@ export function useConfirmSettingsNavigation() {
   return () => confirmDiscard(!!dirty?.current);
 }
 
+/**
+ * Confirms leaving settings with unsaved changes and, once confirmed, discards them so the
+ * history traversal that closes the modal does not ask a second time.
+ */
+export function useConfirmLeaveSettings() {
+  const dirty = useContext(SettingsNavigationGuardContext);
+  return () => {
+    if (!confirmDiscard(!!dirty?.current)) return false;
+    if (dirty) dirty.current = false;
+    return true;
+  };
+}
+
 export function useSettingsUnsavedChanges(dirty: boolean) {
   const guard = useContext(SettingsNavigationGuardContext);
   useEffect(() => {

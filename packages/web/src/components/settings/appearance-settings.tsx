@@ -18,6 +18,7 @@ import {
   SelectItem,
 } from "@/components/ui/select";
 import { SunIcon, MoonIcon, MonitorIcon } from "@/components/ui/icons";
+import { SettingsCard, SettingsPageHeader } from "./settings-ui";
 
 const COLOR_SCHEME_OPTIONS: { value: ColorSchemeMode; label: string; icon: typeof SunIcon }[] = [
   { value: "light", label: "Light", icon: SunIcon },
@@ -71,19 +72,17 @@ export function AppearanceSettings() {
 
   return (
     <div>
-      <h2 className="text-xl font-semibold text-foreground mb-1">Appearance</h2>
-      <p className="text-sm text-muted-foreground mb-6">
-        Customize the appearance of the application.
-      </p>
+      <SettingsPageHeader
+        title="Appearance"
+        description="Customize the appearance of the application."
+      />
 
-      {/* Code Highlighting section */}
-      <div>
-        <h3 className="text-base font-medium text-foreground mb-1">Code highlighting</h3>
-        <p className="text-sm text-muted-foreground mb-4">
-          Customize how code is displayed in sessions.
-        </p>
-
-        <div className="divide-y divide-border-muted overflow-hidden rounded-xl border border-border-muted bg-card">
+      <SettingsCard
+        title="Code highlighting"
+        description="Customize how code is displayed in sessions."
+        bodyClassName="px-0 pb-0"
+      >
+        <div className="divide-y divide-border-muted border-t border-border-muted">
           {/* Color scheme mode toggle */}
           <div className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
@@ -132,7 +131,7 @@ export function AppearanceSettings() {
             onChange={(v) => update({ preferredDarkTheme: v })}
           />
         </div>
-      </div>
+      </SettingsCard>
     </div>
   );
 }

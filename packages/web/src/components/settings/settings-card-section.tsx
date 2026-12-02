@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { SettingsCard } from "./settings-ui";
 
 export function SettingsCardSection({
   title,
@@ -10,12 +11,8 @@ export function SettingsCardSection({
   children: ReactNode;
 }) {
   return (
-    <section className="mb-5 rounded-md border border-border-muted p-5">
-      <h3 className="mb-1 text-sm font-semibold uppercase tracking-wider text-foreground">
-        {title}
-      </h3>
-      <p className="mb-4 text-sm text-muted-foreground">{description}</p>
+    <SettingsCard title={title} description={description} className="mb-5">
       {children}
-    </section>
+    </SettingsCard>
   );
 }

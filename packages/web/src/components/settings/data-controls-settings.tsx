@@ -19,6 +19,7 @@ import { formatRelativeTime } from "@/lib/time";
 import { browserApiFetch } from "@/lib/browser-api-fetch";
 import { sessionActionErrorMessage } from "@/lib/session-action-error";
 import { resolveSessionCapabilities } from "@/lib/session-capabilities";
+import { SettingsCard, SettingsPageHeader } from "./settings-ui";
 
 const PAGE_SIZE = 20;
 const ARCHIVED_SESSIONS_KEY = buildSessionsPageKey({
@@ -101,11 +102,12 @@ export function DataControlsSettings() {
 
   return (
     <div>
-      <h2 className="text-xl font-semibold text-foreground mb-1">Data Controls</h2>
-      <p className="text-sm text-muted-foreground mb-6">Manage your archived chats and data.</p>
+      <SettingsPageHeader
+        title="Data Controls"
+        description="Manage your archived chats and data."
+      />
 
-      <div>
-        <h3 className="text-base font-medium text-foreground mb-1">Archived chats</h3>
+      <SettingsCard title="Archived chats">
         <p className="text-sm text-muted-foreground mb-4">
           {loading ? (
             <span
@@ -149,7 +151,7 @@ export function DataControlsSettings() {
             {loadingMore ? "Loading..." : "Load more"}
           </Button>
         )}
-      </div>
+      </SettingsCard>
     </div>
   );
 }
