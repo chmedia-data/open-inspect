@@ -174,3 +174,62 @@ it("keeps an open child session menu trigger measurable", async () => {
   expect(trigger).toHaveClass("flex");
   expect(trigger).not.toHaveClass("hidden");
 });
+
+it("renders one line: status, title, then relative time, with the rest in the hover text", () => {
+  render(
+    <SessionListItem
+      session={{
+        ...session(),
+        repoOwner: "chmedia-data",
+        repoName: "chm-dbt",
+        baseBranch: "master",
+        updatedAt: Date.now() - 3 * 60 * 60 * 1000,
+      }}
+      environmentName="dbt-env"
+      defaultBranch="master"
+      isActive
+      isMobile={false}
+      onArchive={vi.fn()}
+      onMarkLatestMessageRead={vi.fn()}
+    />
+  );
+
+  const link = screen.getByRole("link", { name: "Running Session one 3h" });
+  expect(link).toHaveAttribute("aria-current", "page");
+  expect(link).toHaveAttribute(
+    "title",
+    "Session one\nchmedia-data/chm-dbt · master\nEnvironment: dbt-env"
+  );
+  expect(screen.queryByText("master")).not.toBeInTheDocument();
+});
+
+it("names the branch when it differs from the group default", () => {
+  render(
+    <SessionListItem
+      session={{ ...session(), baseBranch: "data-1-fix" }}
+      defaultBranch="master"
+      isActive={false}
+      isMobile={false}
+      onArchive={vi.fn()}
+      onMarkLatestMessageRead={vi.fn()}
+    />
+  );
+
+  expect(screen.getByText("data-1-fix")).toBeInTheDocument();
+});
+
+it("shows the attention glyph on a finished row with unread descendants", () => {
+  render(
+    <SessionListItem
+      session={{ ...session(), status: "completed" }}
+      hasUnreadDescendants
+      isActive={false}
+      isMobile={false}
+      onArchive={vi.fn()}
+      onMarkLatestMessageRead={vi.fn()}
+      onMarkHierarchyRead={vi.fn()}
+    />
+  );
+
+  expect(screen.getByRole("link", { name: /^Needs you Session one/ })).toBeInTheDocument();
+});

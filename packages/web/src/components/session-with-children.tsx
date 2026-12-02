@@ -7,6 +7,7 @@ import type { SessionItem } from "@/hooks/use-sidebar-sessions";
 export function SessionWithChildren({
   session,
   environmentName,
+  defaultBranch,
   childrenMap,
   hasUnreadDescendants,
   currentSessionId,
@@ -18,6 +19,7 @@ export function SessionWithChildren({
 }: {
   session: SessionItem;
   environmentName?: string;
+  defaultBranch?: string | null;
   childrenMap: Map<string, SessionItem[]>;
   hasUnreadDescendants: boolean;
   currentSessionId: string | null;
@@ -32,6 +34,7 @@ export function SessionWithChildren({
       <SessionListItem
         session={session}
         environmentName={environmentName}
+        defaultBranch={defaultBranch}
         isActive={session.id === currentSessionId}
         isMobile={isMobile}
         hasUnreadDescendants={hasUnreadDescendants}
