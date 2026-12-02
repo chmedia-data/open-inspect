@@ -7,6 +7,10 @@
 
 import { readFileSync } from "node:fs";
 import { ControlPlaneClient, ControlPlaneError } from "@open-inspect/shared/control-plane-client";
+import {
+  TOKEN_REQUIREMENTS,
+  type ControlPlaneOperation,
+} from "@open-inspect/shared/control-plane-operations";
 import { parseCommand, USAGE, UsageError, type Command } from "./args";
 import {
   EXIT_DETACHED,
@@ -16,6 +20,7 @@ import {
   followCommand,
   lsCommand,
   modelsCommand,
+  newCommand,
   runCommand,
   sendCommand,
   stopCommand,
@@ -24,25 +29,82 @@ import {
 } from "./commands";
 import { ConfigError, loadConfig, type Config } from "./config";
 import { GitError } from "./git";
+import { diffCommand, eventsCommand, showCommand } from "./inspect";
+import {
+  automationsCreateCommand,
+  automationsInvocationsCommand,
+  automationsLsCommand,
+  automationsRunsCommand,
+  automationsTriggerCommand,
+  mcpServersCommand,
+  skillsImportCommand,
+  skillsLsCommand,
+  skillsUpdateCommand,
+} from "./manage";
 import { SyncError } from "./sync";
 
 const VERSION = "0.1.0";
 const DEFAULT_WIDTH = 100;
 
-const HANDLERS = {
+type ApiCommandName = Exclude<Command["name"], "help" | "version">;
+
+const HANDLERS: Record<ApiCommandName, unknown> = {
   run: runCommand,
+  new: newCommand,
   follow: followCommand,
   send: sendCommand,
   stop: stopCommand,
   ls: lsCommand,
+  show: showCommand,
+  events: eventsCommand,
+  diff: diffCommand,
   models: modelsCommand,
   sync: syncCommand,
-} as const;
+  "mcp-servers": mcpServersCommand,
+  "automations ls": automationsLsCommand,
+  "automations create": automationsCreateCommand,
+  "automations trigger": automationsTriggerCommand,
+  "automations invocations": automationsInvocationsCommand,
+  "automations runs": automationsRunsCommand,
+  "skills ls": skillsLsCommand,
+  "skills import": skillsImportCommand,
+  "skills update": skillsUpdateCommand,
+};
+
+/** The MCP tool each command does the work of, for naming the grant a refusal did not. */
+const OPERATIONS: Record<ApiCommandName, ControlPlaneOperation> = {
+  run: "create_session",
+  new: "create_session",
+  follow: "get_session_events",
+  send: "send_prompt",
+  stop: "stop_session",
+  ls: "list_sessions",
+  show: "get_session_messages",
+  events: "get_session_events",
+  diff: "get_session_diff",
+  models: "list_models",
+  sync: "get_session_diff",
+  "mcp-servers": "list_mcp_servers",
+  "automations ls": "list_automations",
+  "automations create": "create_automation",
+  "automations trigger": "trigger_automation",
+  "automations invocations": "list_automation_invocations",
+  "automations runs": "get_automation_run",
+  "skills ls": "list_skills",
+  "skills import": "import_skill_from_git",
+  "skills update": "update_skill_from_git",
+};
+
+/** What the token needs for `name`, as the MCP server's tool descriptions state it. */
+export function tokenRequirement(name: ApiCommandName): string {
+  return TOKEN_REQUIREMENTS[OPERATIONS[name]];
+}
 
 /** What to tell the user about a failure, and the exit status it maps to. */
 export function explainError(
   error: unknown,
-  config: Config | null
+  config: Config | null,
+  command?: Command
 ): { message: string; code: number } {
   if (error instanceof UsageError)
     return { message: `${error.message}\nRun oi --help for usage.`, code: EXIT_USAGE };
@@ -59,6 +121,20 @@ export function explainError(
         code: EXIT_UNREACHABLE,
       };
     }
+    // A `permission_required` names its permission, and the client's hint repeats it. Other 403s
+    // do not say which grant was missing, so name what this command needs.
+    if (
+      error.status === 403 &&
+      error.refusal?.code !== "permission_required" &&
+      command &&
+      command.name !== "help" &&
+      command.name !== "version"
+    ) {
+      return {
+        message: `${error.message}\noi ${command.name} needs a token granted ${tokenRequirement(command.name)}.`,
+        code: EXIT_FAILED,
+      };
+    }
     return { message: error.message, code: EXIT_FAILED };
   }
   if (error instanceof SyncError || error instanceof GitError)
@@ -73,7 +149,11 @@ export async function main(
   let command: Command;
   let config: Config | null = null;
   try {
-    command = parseCommand(argv, () => readFileSync(0, "utf8"));
+    command = parseCommand(
+      argv,
+      () => readFileSync(0, "utf8"),
+      (path) => readFileSync(path, "utf8")
+    );
   } catch (error) {
     const { message, code } = explainError(error, null);
     process.stderr.write(`oi: ${message}\n`);
@@ -127,7 +207,7 @@ export async function main(
       process.stderr.write("oi: detached; nothing was stopped\n");
       return EXIT_DETACHED;
     }
-    const { message, code } = explainError(error, config);
+    const { message, code } = explainError(error, config, command);
     process.stderr.write(`oi: ${message}\n`);
     return code;
   } finally {

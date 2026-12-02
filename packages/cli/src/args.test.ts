@@ -149,6 +149,108 @@ describe("parseCommand", () => {
   });
 });
 
+describe("parseCommand for the commands the MCP server also offers", () => {
+  it("reads subcommands, their aliases, and group help", () => {
+    expect(parseCommand(["automation", "list"])).toMatchObject({ name: "automations ls" });
+    expect(parseCommand(["automations", "run", "auto_1"])).toMatchObject({
+      name: "automations trigger",
+      automation: "auto_1",
+    });
+    expect(parseCommand(["skills"])).toEqual({ name: "help", topic: "skills" });
+    expect(() => parseCommand(["skills", "delete", "x"])).toThrow(
+      /unknown skills command: delete \(one of ls, import, update\)/
+    );
+  });
+
+  it("refuses page sizes past the caps the MCP tools enforce", () => {
+    expect(parseCommand(["events", "s1", "-n", "200"])).toMatchObject({ limit: 200 });
+    expect(() => parseCommand(["events", "s1", "-n", "201"])).toThrow(/from 1 to 200/);
+    expect(() => parseCommand(["show", "s1", "-n", "101"])).toThrow(/from 1 to 100/);
+    expect(() => parseCommand(["ls", "--offset", "-1"])).toThrow(/--offset/);
+    expect(() => parseCommand(["automations", "ls", "-n", "101"])).toThrow(/from 1 to 100/);
+    expect(() => parseCommand(["automations", "invocations", "a", "-n", "0"])).toThrow(/--limit/);
+    expect(() => parseCommand(["skills", "ls", "-n", "101"])).toThrow(/from 1 to 100/);
+  });
+
+  it("refuses what list_automations refuses: a blank or over-long search", () => {
+    expect(() => parseCommand(["automations", "ls", "--search", "   "])).toThrow(
+      /must not be empty/
+    );
+    expect(() => parseCommand(["automations", "ls", "--search", "x".repeat(201)])).toThrow(
+      /at most 200/
+    );
+    expect(() => parseCommand(["automations", "ls", "-r", "acme/web", "--owner", "acme"])).toThrow(
+      /not both/
+    );
+  });
+
+  it("refuses what create_session refuses: two targets, or a branch on an environment", () => {
+    expect(() => parseCommand(["new", "-r", "acme/web", "-e", "env_1"])).toThrow(/not both/);
+    expect(() => parseCommand(["new", "-e", "env_1", "-b", "main"])).toThrow(/--branch/);
+    expect(() => parseCommand(["run", "--mcp", "a", "--no-mcp", "go"])).toThrow(
+      /cannot be combined/
+    );
+    expect(() => parseCommand(["new", "--visibility", "public"])).toThrow(
+      /--visibility must be one of team, workspace, private/
+    );
+    expect(parseCommand(["new"])).toMatchObject({ name: "new", prompt: undefined });
+  });
+
+  it("refuses what create_automation refuses", () => {
+    const create = (...extra: string[]) =>
+      parseCommand(["automations", "create", "--name", "n", "-i", "x", ...extra]);
+    expect(() => parseCommand(["automations", "create", "-i", "x"])).toThrow(/--name is required/);
+    expect(() => parseCommand(["automations", "create", "--name", "n"])).toThrow(
+      /--instructions is required/
+    );
+    expect(() => create("--name", "x".repeat(201))).toThrow(/at most 200/);
+    expect(() =>
+      parseCommand(["automations", "create", "--name", "n", "-i", "x".repeat(15_001)])
+    ).toThrow(/at most 15000/);
+    expect(() => create("--trigger", "cron")).toThrow(/--trigger must be one of schedule/);
+    expect(() => create("--team", "acme")).toThrow(/team id/);
+    expect(() => create("--trigger-config", "{")).toThrow(/must be JSON/);
+    expect(() => create("-r", "acme")).toThrow(/owner\/name\[@branch\]/);
+    expect(() => create(...Array.from({ length: 11 }, () => ["-r", "a/b"]).flat())).toThrow(
+      /at most 10 times/
+    );
+    expect(() =>
+      parseCommand(
+        ["automations", "create", "--name", "n", "-i", "x", "--sentry-secret-file", "/s"],
+        () => "",
+        () => "  \n"
+      )
+    ).toThrow(/holds no secret/);
+    expect(create("-r", "group/sub/web@release/1.x")).toMatchObject({
+      repositories: [{ repoOwner: "group/sub", repoName: "web", baseBranch: "release/1.x" }],
+    });
+  });
+
+  it("reads diff, skills, and mcp-servers arguments", () => {
+    expect(
+      parseCommand(["diff", "https://agents.example.com/session/s1", "src/a.ts"])
+    ).toMatchObject({
+      name: "diff",
+      session: "s1",
+      path: "src/a.ts",
+    });
+    expect(() => parseCommand(["diff", "s1", "--revision", "r1"])).toThrow(/together/);
+    expect(() => parseCommand(["diff", "s1", "a.ts", "--revision", "r", "--file-id", "f"])).toThrow(
+      /not both/
+    );
+    expect(parseCommand(["skills", "import", "group/sub/skills", "--global"])).toMatchObject({
+      repository: { repoOwner: "group/sub", repoName: "skills" },
+      assignments: [{ type: "global" }],
+    });
+    expect(parseCommand(["skills", "import", "acme/skills"])).toMatchObject({
+      assignments: undefined,
+    });
+    expect(() => parseCommand(["skills", "import", "skills"])).toThrow(/owner\/name/);
+    expect(parseCommand(["mcp-servers", "-r", "acme/web"])).toMatchObject({ repo: "acme/web" });
+    expect(() => parseCommand(["mcp-servers", "-r", "web"])).toThrow(/owner\/name/);
+  });
+});
+
 describe("normalizeSessionRef", () => {
   it("takes a session id as typed, or the last segment of its web link", () => {
     expect(normalizeSessionRef(" abc123 ")).toBe("abc123");

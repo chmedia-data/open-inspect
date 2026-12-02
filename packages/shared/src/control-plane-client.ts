@@ -25,17 +25,32 @@ const DEFAULT_TIMEOUT_MS = 30_000;
  */
 export type ControlPlaneErrorReason = "config" | "unreachable" | "timeout" | "http" | "response";
 
+/**
+ * What a refusing control plane said about why, read from its JSON body: `code` (such as
+ * `permission_required`), the `permission` a `permission_required` names, and `reasonCode`
+ * (`reason_code`, such as `missing_permission`, which resource routes send without naming one).
+ */
+export interface ControlPlaneRefusal {
+  code?: string;
+  permission?: string;
+  reasonCode?: string;
+}
+
 export class ControlPlaneError extends Error {
   readonly reason: ControlPlaneErrorReason;
+  /** Set on an `http` failure whose body said why; a caller can name the missing grant from it. */
+  readonly refusal: ControlPlaneRefusal | undefined;
 
   constructor(
     message: string,
     readonly status: number | null,
-    reason?: ControlPlaneErrorReason
+    reason?: ControlPlaneErrorReason,
+    refusal?: ControlPlaneRefusal
   ) {
     super(message);
     this.name = "ControlPlaneError";
     this.reason = reason ?? (status === null ? "config" : "http");
+    this.refusal = refusal;
   }
 }
 
@@ -87,30 +102,42 @@ function requireSecureBaseUrl(value: string): string {
   return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
 }
 
-/** Refusal codes the control plane answers with, and what the user can do about each. */
-function refusalHint(status: number, body: string): string | null {
-  if (status === 401) {
-    return "The token was rejected: it is mistyped, revoked, or expired. Issue a new one under Settings > Access tokens.";
-  }
+/** The refusal fields of an error body, or undefined when it carries none. */
+function readRefusal(body: string): ControlPlaneRefusal | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);
   } catch {
-    return null;
+    return undefined;
   }
-  if (typeof parsed !== "object" || parsed === null) return null;
+  if (typeof parsed !== "object" || parsed === null) return undefined;
   const { code, permission, reason_code } = parsed as {
     code?: unknown;
     permission?: unknown;
     reason_code?: unknown;
   };
-  if (code === "permission_required" && typeof permission === "string") {
+  const refusal: ControlPlaneRefusal = {
+    ...(typeof code === "string" ? { code } : {}),
+    ...(typeof permission === "string" ? { permission } : {}),
+    ...(typeof reason_code === "string" ? { reasonCode: reason_code } : {}),
+  };
+  return Object.keys(refusal).length > 0 ? refusal : undefined;
+}
+
+/** Refusal codes the control plane answers with, and what the user can do about each. */
+function refusalHint(status: number, refusal: ControlPlaneRefusal | undefined): string | null {
+  if (status === 401) {
+    return "The token was rejected: it is mistyped, revoked, or expired. Issue a new one under Settings > Access tokens.";
+  }
+  if (!refusal) return null;
+  const { code, permission, reasonCode } = refusal;
+  if (code === "permission_required" && permission !== undefined) {
     return (
       `This token was not granted ${permission}, or its owner no longer holds it. ` +
       "Issue a token that includes it under Settings > Access tokens."
     );
   }
-  if (reason_code === "missing_permission") {
+  if (reasonCode === "missing_permission") {
     // Resource routes refuse without naming the permission; the tool description names it.
     return (
       "This token lacks a permission this action needs, or its owner no longer holds it. " +
@@ -251,11 +278,14 @@ export class ControlPlaneClient {
     }
 
     if (!response.ok) {
-      const hint = refusalHint(response.status, body);
+      const refusal = readRefusal(body);
+      const hint = refusalHint(response.status, refusal);
       throw new ControlPlaneError(
         `${method} ${path} returned ${response.status}: ${body.slice(0, 500)}` +
           (hint ? `\n${hint}` : ""),
-        response.status
+        response.status,
+        "http",
+        refusal
       );
     }
 

@@ -360,4 +360,36 @@ describe("ControlPlaneClient", () => {
       /This token was not granted skills\.manage/
     );
   });
+
+  it("keeps a refusal's code, permission, and reason code for the caller to act on", async () => {
+    fetchMock.mockImplementationOnce(async () =>
+      jsonResponse(
+        { error: "Forbidden", code: "permission_required", permission: "skills.manage" },
+        403
+      )
+    );
+    fetchMock.mockImplementationOnce(async () =>
+      jsonResponse(
+        { error: "Forbidden", code: "automation_action_denied", reason_code: "missing_permission" },
+        403
+      )
+    );
+    fetchMock.mockImplementationOnce(async () => new Response("Bad Gateway", { status: 502 }));
+    const client = new ControlPlaneClient({ baseUrl: BASE_URL, token: TOKEN });
+
+    const refusal = async (request: Promise<unknown>) =>
+      request.then(
+        () => undefined,
+        (error: ControlPlaneError) => error.refusal
+      );
+    await expect(refusal(client.post("/skills/import", {}))).resolves.toEqual({
+      code: "permission_required",
+      permission: "skills.manage",
+    });
+    await expect(refusal(client.post("/automations/a1/trigger", {}))).resolves.toEqual({
+      code: "automation_action_denied",
+      reasonCode: "missing_permission",
+    });
+    await expect(refusal(client.get("/sessions"))).resolves.toBeUndefined();
+  });
 });

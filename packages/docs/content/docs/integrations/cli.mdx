@@ -4,12 +4,15 @@ description: Start a session on the repository you are in, watch it work, contin
 audience: user
 owner: integrations
 status: published
-lastReviewed: "2026-12-01"
+lastReviewed: "2026-12-02"
 relatedCode:
   - packages/cli/README.md
   - packages/cli/src/commands.ts
   - packages/cli/src/follow.ts
   - packages/cli/src/sync.ts
+  - packages/cli/src/inspect.ts
+  - packages/cli/src/manage.ts
+  - packages/shared/src/control-plane-operations.ts
   - packages/shared/src/control-plane-client.ts
 ---
 
@@ -44,6 +47,18 @@ oi stop <session>                                   # stop the running prompt
 oi ls                                               # recent sessions
 oi models                                           # models you can pass to --model
 oi sync <session>                                   # apply the session's changes here
+oi show <session>                                   # its prompts, their status, and the final answer
+oi events <session>                                 # its event timeline
+oi diff <session> [path]                            # the files it changed, or one file's patch
+oi new --environment env_... "prompt"               # start a session and return without following
+```
+
+`oi` can also do everything the [MCP server](/integrations/mcp-server) does beyond sessions, with the same token permissions:
+
+```bash
+oi mcp-servers                                      # MCP servers and your connection status
+oi automations ls                                   # automations; also create, trigger, invocations, runs
+oi skills ls                                        # managed skills; also import, update
 ```
 
 `oi run` uses the repository your current branch's remote points to and starts from the same branch on that remote. Commits you have not pushed and uncommitted edits stay on your machine; `oi run` says so when there are any. Choose the agent with `--model`, `--harness` and `--reasoning`, or target another repository with `--repo owner/name` and `--branch`.

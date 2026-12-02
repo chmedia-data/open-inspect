@@ -4,12 +4,9 @@
  */
 
 import { ControlPlaneError } from "@open-inspect/shared/control-plane-client";
-import type {
-  CreateSessionRequest,
-  CreateSessionResponse,
-  SendPromptRequest,
-  SendPromptResponse,
-} from "@open-inspect/shared/types/session-api";
+import { createSession } from "@open-inspect/shared/control-plane-operations";
+import type { RepositoryPair } from "@open-inspect/shared/types/repositories";
+import type { SendPromptRequest, SendPromptResponse } from "@open-inspect/shared/types/session-api";
 import type { SessionListResponse } from "@open-inspect/shared/types/sessions";
 import type { Command } from "./args";
 import { sessionLink, type Config } from "./config";
@@ -18,7 +15,7 @@ import { detectCheckout, findRepositoryRoot } from "./git";
 import { truncate } from "./render";
 import { describeSync, syncSession } from "./sync";
 
-const EXIT_OK = 0;
+export const EXIT_OK = 0;
 export const EXIT_FAILED = 1;
 export const EXIT_USAGE = 2;
 export const EXIT_UNREACHABLE = 3;
@@ -37,15 +34,15 @@ export interface Io {
 
 type Of<Name extends Command["name"]> = Extract<Command, { name: Name }>;
 
-function sessionPath(sessionId: string, suffix = ""): string {
+export function sessionPath(sessionId: string, suffix = ""): string {
   return `/sessions/${encodeURIComponent(sessionId)}${suffix}`;
 }
 
-function note(io: Io, text: string): void {
+export function note(io: Io, text: string): void {
   io.err(`oi: ${text}\n`);
 }
 
-function json(io: Io, value: unknown): void {
+export function json(io: Io, value: unknown): void {
   io.out(`${JSON.stringify(value)}\n`);
 }
 
@@ -71,18 +68,33 @@ async function follow(
       : EXIT_FAILED;
 }
 
-export async function runCommand(
+interface StartedSession {
+  sessionId: string;
+  messageId?: string;
+  /** `owner/name@branch`, or the environment id. */
+  target: string;
+  link: string | null;
+}
+
+/**
+ * Create a session for `run` or `new`. The target is the environment or repository given, else
+ * the repository the current checkout's remote names. Returns an exit status when there is none.
+ */
+async function startSession(
   api: Api,
   config: Config,
   io: Io,
-  command: Of<"run">
-): Promise<number> {
-  const checkout = await detectCheckout(io.cwd);
-  let repository = command.repo;
+  command: Of<"run"> | Of<"new">
+): Promise<StartedSession | number> {
+  let repository: RepositoryPair | undefined = command.repo;
   let branch = command.branch;
-  if (!repository) {
+  if (!repository && !command.environmentId) {
+    const checkout = await detectCheckout(io.cwd);
     if (!checkout) {
-      note(io, "not in a git checkout with a hosted remote; pass --repo owner/name");
+      note(
+        io,
+        "not in a git checkout with a hosted remote; pass --repo owner/name or --environment env_id"
+      );
       return EXIT_USAGE;
     }
     repository = checkout.repository;
@@ -90,42 +102,80 @@ export async function runCommand(
     if (!command.branch) for (const text of checkout.notes) note(io, text);
   }
 
-  const created = (await api.post("/sessions", {
-    repoOwner: repository.repoOwner,
-    repoName: repository.repoName,
+  const created = await createSession(api, {
+    repoOwner: repository?.repoOwner,
+    repoName: repository?.repoName,
     branch,
+    environmentId: command.environmentId,
     title: command.title,
     harness: command.harness,
     model: command.model,
     reasoningEffort: command.reasoningEffort,
-  } satisfies CreateSessionRequest)) as CreateSessionResponse;
-  const prompted = (await api.post(sessionPath(created.sessionId, "/prompt"), {
-    content: command.prompt,
-  } satisfies SendPromptRequest)) as SendPromptResponse;
+    visibility: command.visibility,
+    mcpServerIds: command.mcpServerIds,
+    prompt: command.prompt,
+  });
+  const target = repository
+    ? `${repository.repoOwner}/${repository.repoName}${branch ? `@${branch}` : ""}`
+    : (command.environmentId as string);
+  return {
+    sessionId: created.sessionId,
+    messageId: created.prompt?.messageId,
+    target,
+    link: sessionLink(config, created.sessionId),
+  };
+}
 
-  const target = `${repository.repoOwner}/${repository.repoName}${branch ? `@${branch}` : ""}`;
-  const link = sessionLink(config, created.sessionId);
-  if (command.json) {
+function reportSession(io: Io, asJson: boolean, started: StartedSession): void {
+  if (asJson) {
     json(io, {
       type: "session",
-      sessionId: created.sessionId,
-      messageId: prompted.messageId,
-      repository: target,
-      link,
+      sessionId: started.sessionId,
+      ...(started.messageId === undefined ? {} : { messageId: started.messageId }),
+      repository: started.target,
+      link: started.link,
     });
   } else {
-    note(io, `session ${created.sessionId} on ${target}${link ? `  ${link}` : ""}`);
+    note(
+      io,
+      `session ${started.sessionId} on ${started.target}${started.link ? `  ${started.link}` : ""}`
+    );
   }
+}
+
+export async function runCommand(
+  api: Api,
+  config: Config,
+  io: Io,
+  command: Of<"run">
+): Promise<number> {
+  const started = await startSession(api, config, io, command);
+  if (typeof started === "number") return started;
+  reportSession(io, command.json, started);
   if (command.detach) {
-    if (!command.json) io.out(`${created.sessionId}\n`);
+    if (!command.json) io.out(`${started.sessionId}\n`);
     return EXIT_OK;
   }
   return follow(api, io, {
-    sessionId: created.sessionId,
-    messageId: prompted.messageId,
+    sessionId: started.sessionId,
+    messageId: started.messageId,
     pollIntervalMs: command.pollIntervalMs,
     json: command.json,
   });
+}
+
+/** Start a session, optionally with its first prompt, print its id, and return without following. */
+export async function newCommand(
+  api: Api,
+  config: Config,
+  io: Io,
+  command: Of<"new">
+): Promise<number> {
+  const started = await startSession(api, config, io, command);
+  if (typeof started === "number") return started;
+  reportSession(io, command.json, started);
+  if (!command.json) io.out(`${started.sessionId}\n`);
+  return EXIT_OK;
 }
 
 export async function followCommand(
@@ -186,6 +236,7 @@ export async function lsCommand(
 ): Promise<number> {
   const response = (await api.get("/sessions", {
     limit: command.limit,
+    offset: command.offset,
     status: command.status,
     repoOwner: command.repo?.repoOwner,
     repoName: command.repo?.repoName,
