@@ -58,6 +58,10 @@
       "import": "./dist/control-plane-client.js",
       "types": "./dist/control-plane-client.d.ts"
     },
+    "./control-plane-operations": {
+      "import": "./dist/control-plane-operations.js",
+      "types": "./dist/control-plane-operations.d.ts"
+    },
     "./admission-settings": {
       "import": "./dist/admission-settings.js",
       "types": "./dist/admission-settings.d.ts"

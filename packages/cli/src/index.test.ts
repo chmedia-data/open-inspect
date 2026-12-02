@@ -1,9 +1,9 @@
 import { ControlPlaneError } from "@open-inspect/shared/control-plane-client";
 import { describe, expect, it } from "vitest";
-import { UsageError } from "./args";
+import { parseCommand, UsageError } from "./args";
 import { EXIT_FAILED, EXIT_UNREACHABLE, EXIT_USAGE, relativeTime, table } from "./commands";
 import { ConfigError, type Config } from "./config";
-import { explainError } from "./index";
+import { explainError, tokenRequirement } from "./index";
 import { SyncError } from "./sync";
 
 const TOKEN = `oi_pat_${"c".repeat(64)}`;
@@ -58,6 +58,49 @@ describe("explainError", () => {
       message: "dirty",
       code: EXIT_FAILED,
     });
+  });
+});
+
+describe("explainError on a refusal", () => {
+  const skillsImport = parseCommand(["skills", "import", "acme/skills"]);
+
+  it("names the grant this command needs when the control plane did not", () => {
+    const refusal = new ControlPlaneError(
+      'POST /automations/a1/trigger returned 403: {"reason_code":"missing_permission"}',
+      403,
+      "http",
+      { code: "automation_action_denied", reasonCode: "missing_permission" }
+    );
+    const { message, code } = explainError(
+      refusal,
+      CONFIG,
+      parseCommand(["automations", "trigger", "a1"])
+    );
+    expect(code).toBe(EXIT_FAILED);
+    expect(message).toContain(refusal.message);
+    expect(message).toMatch(
+      /oi automations trigger needs a token granted automations\.trigger\.own .*automations\.trigger\.any/
+    );
+    expect(message).not.toContain(TOKEN);
+  });
+
+  it("leaves a permission_required refusal to name its own permission", () => {
+    const refusal = new ControlPlaneError(
+      "POST /skills/import returned 403: ...\nThis token was not granted skills.manage, or its owner no longer holds it.",
+      403,
+      "http",
+      { code: "permission_required", permission: "skills.manage" }
+    );
+    expect(explainError(refusal, CONFIG, skillsImport)).toEqual({
+      message: refusal.message,
+      code: EXIT_FAILED,
+    });
+  });
+
+  it("states every command's requirement as the MCP tool it mirrors does", () => {
+    expect(tokenRequirement("skills import")).toBe("skills.read and skills.manage");
+    expect(tokenRequirement("show")).toBe("sessions.read");
+    expect(tokenRequirement("mcp-servers")).toMatch(/^mcp_servers\.read/);
   });
 });
 

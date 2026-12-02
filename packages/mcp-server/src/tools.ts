@@ -7,6 +7,20 @@
  * those permissions, so the model can say which grant is missing before it tries.
  */
 
+import {
+  createAutomation,
+  createSession,
+  DEFAULT_EVENT_LIMIT,
+  DEFAULT_SESSION_LIMIT,
+  importSkillFromGit,
+  listMcpServers,
+  MAX_EVENT_LIMIT,
+  MAX_MESSAGE_LIMIT,
+  MAX_SESSION_LIMIT,
+  SkillNameTakenError,
+  TOKEN_REQUIREMENTS,
+  updateSkillFromGit,
+} from "@open-inspect/shared/control-plane-operations";
 import { harnessIdSchema } from "@open-inspect/shared/harnesses";
 import { automationTriggerTypeSchema, triggerConfigSchema } from "@open-inspect/shared/triggers";
 import {
@@ -17,49 +31,12 @@ import {
   MAX_AUTOMATION_NAME_LENGTH,
   MAX_AUTOMATION_REPOSITORIES,
   sentryClientSecretSchema,
-  type CreateAutomationRequest,
 } from "@open-inspect/shared/types/automations";
-import type {
-  CreateSessionRequest,
-  CreateSessionResponse,
-  SendPromptRequest,
-} from "@open-inspect/shared/types/session-api";
-import type {
-  importSkillInputSchema,
-  reimportSkillInputSchema,
-  reimportSkillPreviewInputSchema,
-  skillImportPreviewInputSchema,
-} from "@open-inspect/shared/types/skills";
-import {
-  reimportSkillResponseSchema,
-  SKILL_LIST_PAGE_SIZE,
-  skillImportPreviewResponseSchema,
-  skillImportProvenanceSchema,
-  skillImportSourceSchema,
-  skillImportWarningSchema,
-  skillResponseSchema,
-  skillSchema,
-} from "@open-inspect/shared/types/skills";
-import {
-  MAX_MCP_SELECTION_SERVERS,
-  type McpPersonalConnection,
-  type McpServerMetadata,
-} from "@open-inspect/shared/types/integrations";
+import type { SendPromptRequest } from "@open-inspect/shared/types/session-api";
+import { SKILL_LIST_PAGE_SIZE } from "@open-inspect/shared/types/skills";
+import { MAX_MCP_SELECTION_SERVERS } from "@open-inspect/shared/types/integrations";
 import { z } from "zod";
-import { ControlPlaneError, type ControlPlaneClient } from "./client";
-
-/**
- * Page caps, matching what the control-plane handlers themselves enforce.
- * Asking past a server cap is silently clamped, which reads as a short page
- * and invites the model to conclude there is nothing more.
- */
-const MAX_EVENT_LIMIT = 200;
-const DEFAULT_EVENT_LIMIT = 100;
-
-const MAX_MESSAGE_LIMIT = 100;
-
-const MAX_SESSION_LIMIT = 100;
-const DEFAULT_SESSION_LIMIT = 20;
+import type { ControlPlaneClient } from "./client";
 
 /** Every paged tool takes the same continuation argument. */
 const cursor = z
@@ -113,92 +90,6 @@ const automationId = z
   .min(1)
   .describe("Automation id, as returned by list_automations or create_automation");
 
-/**
- * The control plane's skill responses, projected from its own schemas onto what these tools read.
- *
- * Unknown keys are stripped at every level rather than refused, since this server is built on a
- * laptop and may talk to a deployment a version ahead; every field the tools do read still has to
- * match its shared contract.
- */
-const importPreviewSchema = skillImportPreviewResponseSchema
-  .pick({ name: true, nameAvailable: true, revisionSha256: true, totalBytes: true })
-  .extend({
-    source: skillImportSourceSchema.strip(),
-    // Shown to the model and never acted on, so a code a newer deployment adds passes through.
-    warnings: z.array(skillImportWarningSchema.extend({ code: z.string() }).strip()),
-    // Paths only: the contents are what the report deliberately leaves out.
-    files: z.array(
-      skillImportPreviewResponseSchema.shape.files.element.pick({ path: true }).strip()
-    ),
-  })
-  .strip();
-
-type ImportPreview = z.output<typeof importPreviewSchema>;
-
-/** A stored skill's identity and recorded provenance, without its body or files. */
-const storedSkillSchema = skillSchema
-  .pick({
-    id: true,
-    name: true,
-    description: true,
-    enabled: true,
-    currentRevisionId: true,
-    revisionNumber: true,
-  })
-  .extend({ source: skillImportProvenanceSchema.strip().nullable().optional().default(null) })
-  .strip();
-
-type StoredSkill = z.output<typeof storedSkillSchema>;
-
-const skillReadSchema = skillResponseSchema.extend({ skill: storedSkillSchema }).strip();
-const reimportResultSchema = reimportSkillResponseSchema
-  .extend({ skill: storedSkillSchema })
-  .strip();
-
-function parseResponse<Schema extends z.ZodType>(
-  schema: Schema,
-  value: unknown,
-  what: string
-): z.output<Schema> {
-  const parsed = schema.safeParse(value);
-  if (!parsed.success) {
-    throw new Error(`Control plane returned an unrecognized ${what}: ${parsed.error.message}`);
-  }
-  return parsed.data;
-}
-
-/**
- * Pin a confirmation to the bytes the preview showed.
- *
- * The control plane re-reads the source when it applies an import and refuses
- * to store anything that no longer matches these digests. Previewing and
- * confirming in one tool call leaves only a race to catch, and a moved source
- * surfaces as a 409 rather than as an unreviewed import.
- */
-function confirmation(preview: ImportPreview) {
-  return {
-    expectedCommitSha: preview.source.commitSha,
-    expectedSourceSha256: preview.source.sourceSha256,
-    expectedRevisionSha256: preview.revisionSha256,
-  };
-}
-
-/**
- * What both write tools report back, without the skill body or file contents. Provenance is
- * the skill's as stored: a re-import whose content is unchanged keeps the revision, and the
- * commit, it already had, so the previewed commit would claim a move that never happened.
- */
-function importReport(skill: StoredSkill, preview: ImportPreview) {
-  const { source, ...identity } = skill;
-  return {
-    skill: identity,
-    source,
-    files: preview.files.map((file) => file.path),
-    totalBytes: preview.totalBytes,
-    warnings: preview.warnings,
-  };
-}
-
 const repoOwner = z
   .string()
   .min(1)
@@ -217,54 +108,10 @@ const mcpServerIds = z
   .max(MAX_MCP_SELECTION_SERVERS)
   .describe("MCP server ids, as returned by list_mcp_servers");
 
-/**
- * Every MCP server with the caller's own connection status for personal ones. The status route
- * needs `mcp_connections.use`; a token without it cannot use personal servers anyway, so a 403
- * there leaves the status unknown rather than failing the whole listing.
- */
-async function listMcpServers(client: ControlPlaneClient, repo: string | undefined) {
-  const servers = (await client.get("/mcp-servers", { repo })) as McpServerMetadata[];
-  let connections: McpPersonalConnection[] | null = null;
-  try {
-    connections = (
-      (await client.get("/mcp-connections/status")) as { connections: McpPersonalConnection[] }
-    ).connections;
-  } catch (cause) {
-    if (!(cause instanceof ControlPlaneError) || cause.status !== 403) throw cause;
-  }
-  const status = new Map(connections?.map((c) => [c.serverId, c.status]));
-  return {
-    servers: servers.map((server) => {
-      const authMode = server.authMode ?? "service_credentials";
-      return {
-        id: server.id,
-        name: server.name,
-        type: server.type,
-        enabled: server.enabled,
-        authMode,
-        repoScopes: server.repoScopes ?? null,
-        connectionStatus:
-          authMode !== "user_oauth"
-            ? null
-            : connections === null
-              ? "unknown"
-              : (status.get(server.id) ?? "not_connected"),
-      };
-    }),
-    ...(connections === null
-      ? {
-          note:
-            "Connection status is unknown: the token lacks mcp_connections.use, so it cannot " +
-            "use personal (user_oauth) servers either.",
-        }
-      : {}),
-  };
-}
-
 export const TOOLS: ToolDefinition[] = [
   defineTool({
     name: "list_models",
-    requires: "sessions.read",
+    requires: TOKEN_REQUIREMENTS.list_models,
     title: "List models",
     readOnly: true,
     description:
@@ -277,7 +124,7 @@ export const TOOLS: ToolDefinition[] = [
   }),
   defineTool({
     name: "list_sessions",
-    requires: "sessions.read",
+    requires: TOKEN_REQUIREMENTS.list_sessions,
     title: "List sessions",
     readOnly: true,
     description:
@@ -300,7 +147,7 @@ export const TOOLS: ToolDefinition[] = [
   }),
   defineTool({
     name: "get_session_events",
-    requires: "sessions.read",
+    requires: TOKEN_REQUIREMENTS.get_session_events,
     title: "Read a session timeline",
     readOnly: true,
     description:
@@ -319,7 +166,7 @@ export const TOOLS: ToolDefinition[] = [
   }),
   defineTool({
     name: "get_session_messages",
-    requires: "sessions.read",
+    requires: TOKEN_REQUIREMENTS.get_session_messages,
     title: "Read session messages",
     readOnly: true,
     description:
@@ -338,7 +185,7 @@ export const TOOLS: ToolDefinition[] = [
   }),
   defineTool({
     name: "get_session_diff",
-    requires: "sessions.read",
+    requires: TOKEN_REQUIREMENTS.get_session_diff,
     title: "List a session's changed files",
     readOnly: true,
     description:
@@ -351,7 +198,7 @@ export const TOOLS: ToolDefinition[] = [
   }),
   defineTool({
     name: "get_session_diff_file",
-    requires: "sessions.read",
+    requires: TOKEN_REQUIREMENTS.get_session_diff_file,
     title: "Read one file's patch",
     readOnly: true,
     description:
@@ -377,9 +224,7 @@ export const TOOLS: ToolDefinition[] = [
   }),
   defineTool({
     name: "create_session",
-    requires:
-      "sessions.create, plus repositories.use or environments.use for its target, and " +
-      "sessions.collaborate when a prompt is given",
+    requires: TOKEN_REQUIREMENTS.create_session,
     title: "Start a session",
     readOnly: false,
     description:
@@ -441,7 +286,7 @@ export const TOOLS: ToolDefinition[] = [
       if ((args.repo_owner === undefined) !== (args.repo_name === undefined)) {
         throw new Error("repo_owner and repo_name must be given together");
       }
-      const created = (await client.post("/sessions", {
+      return createSession(client, {
         repoOwner: args.repo_owner,
         repoName: args.repo_name,
         branch: args.branch,
@@ -451,22 +296,14 @@ export const TOOLS: ToolDefinition[] = [
         model: args.model,
         reasoningEffort: args.reasoning_effort,
         visibility: args.visibility,
-        mcpSelection:
-          args.mcp_server_ids === undefined
-            ? undefined
-            : { mode: "selected", serverIds: args.mcp_server_ids },
-      } satisfies CreateSessionRequest)) as CreateSessionResponse;
-      if (args.prompt === undefined) return created;
-      const prompted = await client.post(
-        `/sessions/${encodeURIComponent(created.sessionId)}/prompt`,
-        { content: args.prompt } satisfies SendPromptRequest
-      );
-      return { ...created, prompt: prompted };
+        mcpServerIds: args.mcp_server_ids,
+        prompt: args.prompt,
+      });
     },
   }),
   defineTool({
     name: "send_prompt",
-    requires: "sessions.collaborate",
+    requires: TOKEN_REQUIREMENTS.send_prompt,
     title: "Prompt a session",
     readOnly: false,
     description:
@@ -495,7 +332,7 @@ export const TOOLS: ToolDefinition[] = [
   }),
   defineTool({
     name: "stop_session",
-    requires: "sessions.lifecycle",
+    requires: TOKEN_REQUIREMENTS.stop_session,
     title: "Stop a session",
     readOnly: false,
     description:
@@ -506,7 +343,7 @@ export const TOOLS: ToolDefinition[] = [
   }),
   defineTool({
     name: "list_mcp_servers",
-    requires: "mcp_servers.read, plus mcp_connections.use for personal connection status",
+    requires: TOKEN_REQUIREMENTS.list_mcp_servers,
     title: "List MCP servers",
     readOnly: true,
     description:
@@ -526,7 +363,7 @@ export const TOOLS: ToolDefinition[] = [
   }),
   defineTool({
     name: "list_automations",
-    requires: "automations.read",
+    requires: TOKEN_REQUIREMENTS.list_automations,
     title: "List automations",
     readOnly: true,
     description:
@@ -573,7 +410,7 @@ export const TOOLS: ToolDefinition[] = [
   }),
   defineTool({
     name: "list_automation_invocations",
-    requires: "automations.read",
+    requires: TOKEN_REQUIREMENTS.list_automation_invocations,
     title: "List automation invocations",
     readOnly: true,
     description:
@@ -592,7 +429,7 @@ export const TOOLS: ToolDefinition[] = [
   }),
   defineTool({
     name: "get_automation_run",
-    requires: "automations.read",
+    requires: TOKEN_REQUIREMENTS.get_automation_run,
     title: "Read one automation run",
     readOnly: true,
     description:
@@ -617,8 +454,7 @@ export const TOOLS: ToolDefinition[] = [
   }),
   defineTool({
     name: "create_automation",
-    requires:
-      "automations.create and sessions.create, plus repositories.use or environments.use for its targets",
+    requires: TOKEN_REQUIREMENTS.create_automation,
     title: "Create an automation",
     readOnly: false,
     description:
@@ -728,49 +564,32 @@ export const TOOLS: ToolDefinition[] = [
             "and for every trigger but schedule."
         ),
     },
-    run: (client, args) => {
-      const triggerType = args.trigger_type;
-      const scheduleCron = args.schedule_cron;
-      // The control plane demands a timezone alongside a cron and refuses both
-      // on an event trigger, so the default applies only where one is required
-      // — defaulting unconditionally would turn a missing field into a 400.
-      const scheduleTz =
-        args.schedule_tz ??
-        ((triggerType ?? "schedule") === "schedule" && scheduleCron !== undefined
-          ? "UTC"
-          : undefined);
-      const repositories = args.repositories?.map((repository) => ({
-        repoOwner: repository.repo_owner,
-        repoName: repository.repo_name,
-        baseBranch: repository.base_branch ?? null,
-      }));
-
-      // Undefined fields drop out of the serialized body, which is what keeps
-      // an omitted argument an omission rather than an explicitly empty value.
-      return client.post("/automations", {
+    run: (client, args) =>
+      createAutomation(client, {
         teamId: args.team_id,
         name: args.name,
         instructions: args.instructions,
-        triggerType,
-        scheduleCron,
-        scheduleTz,
+        triggerType: args.trigger_type,
+        scheduleCron: args.schedule_cron,
+        scheduleTz: args.schedule_tz,
         eventType: args.event_type,
         triggerConfig: args.trigger_config,
         sentryClientSecret: args.sentry_client_secret,
-        repositories,
+        repositories: args.repositories?.map((repository) => ({
+          repoOwner: repository.repo_owner,
+          repoName: repository.repo_name,
+          baseBranch: repository.base_branch,
+        })),
         environmentIds: args.environment_ids,
         harness: args.harness,
         model: args.model,
         reasoningEffort: args.reasoning_effort,
         mcpServerIds: args.mcp_server_ids,
-      } satisfies CreateAutomationRequest);
-    },
+      }),
   }),
   defineTool({
     name: "trigger_automation",
-    requires:
-      "automations.trigger.own for automations you run, or automations.trigger.any, plus " +
-      "sessions.create, and repositories.use or environments.use for its targets",
+    requires: TOKEN_REQUIREMENTS.trigger_automation,
     title: "Run an automation now",
     readOnly: false,
     description:
@@ -787,7 +606,7 @@ export const TOOLS: ToolDefinition[] = [
   }),
   defineTool({
     name: "list_skills",
-    requires: "skills.read",
+    requires: TOKEN_REQUIREMENTS.list_skills,
     title: "List managed skills",
     readOnly: true,
     description:
@@ -806,7 +625,7 @@ export const TOOLS: ToolDefinition[] = [
   }),
   defineTool({
     name: "import_skill_from_git",
-    requires: "skills.read and skills.manage",
+    requires: TOKEN_REQUIREMENTS.import_skill_from_git,
     title: "Create a skill from a repository",
     readOnly: false,
     description:
@@ -843,40 +662,29 @@ export const TOOLS: ToolDefinition[] = [
         ),
     },
     run: async (client, args) => {
-      const request = {
-        source: {
-          repository: { repoOwner: args.repo_owner, repoName: args.repo_name },
-          ref: args.ref ?? null,
-          subdirectory: args.subdirectory ?? null,
-        },
-        name: args.name ?? null,
-      } satisfies z.input<typeof skillImportPreviewInputSchema>;
-
-      const preview = parseResponse(
-        importPreviewSchema,
-        await client.post("/skills/import/preview", request),
-        "import preview"
-      );
-      if (!preview.nameAvailable) {
+      try {
+        return await importSkillFromGit(client, {
+          repoOwner: args.repo_owner,
+          repoName: args.repo_name,
+          ref: args.ref,
+          subdirectory: args.subdirectory,
+          name: args.name,
+          assignments: args.assignments,
+        });
+      } catch (error) {
+        if (!(error instanceof SkillNameTakenError)) throw error;
         // Importing would 409 on the name. Say which tool takes it from here
         // rather than making the model read that out of a status code.
         throw new Error(
-          `A skill named "${preview.name}" already exists. Find its id with list_skills and ` +
+          `A skill named "${error.skillName}" already exists. Find its id with list_skills and ` +
             "call update_skill_from_git to re-import it, or pass a different name."
         );
       }
-
-      const imported = await client.post("/skills/import", {
-        ...request,
-        assignments: args.assignments ?? [],
-        ...confirmation(preview),
-      } satisfies z.input<typeof importSkillInputSchema>);
-      return importReport(parseResponse(skillReadSchema, imported, "skill").skill, preview);
     },
   }),
   defineTool({
     name: "update_skill_from_git",
-    requires: "skills.read and skills.manage",
+    requires: TOKEN_REQUIREMENTS.update_skill_from_git,
     title: "Update a skill from its repository",
     readOnly: false,
     // Not additive: this moves the skill's current revision, and that is what
@@ -892,40 +700,6 @@ export const TOOLS: ToolDefinition[] = [
       skill_id: z.string().min(1).describe("Skill id, as returned by list_skills"),
       ref: importRef,
     },
-    run: async (client, args) => {
-      const skillId = encodeURIComponent(args.skill_id);
-      const ref = args.ref ?? null;
-
-      // Read the revision first: it is the If-Match the re-import needs, and
-      // pinning it here means a concurrent edit fails the write rather than
-      // silently losing itself in a new revision.
-      const current = parseResponse(
-        skillReadSchema,
-        await client.get(`/skills/${skillId}`),
-        "skill"
-      ).skill;
-      const preview = parseResponse(
-        importPreviewSchema,
-        await client.post(`/skills/${skillId}/reimport/preview`, {
-          ref,
-        } satisfies z.input<typeof reimportSkillPreviewInputSchema>),
-        "import preview"
-      );
-
-      const applied = parseResponse(
-        reimportResultSchema,
-        await client.post(
-          `/skills/${skillId}/reimport`,
-          { ref, ...confirmation(preview) } satisfies z.input<typeof reimportSkillInputSchema>,
-          { headers: { "If-Match": `"${current.currentRevisionId}"` } }
-        ),
-        "re-import result"
-      );
-      return {
-        ...importReport(applied.skill, preview),
-        previousRevisionId: current.currentRevisionId,
-        revisionCreated: applied.revisionCreated,
-      };
-    },
+    run: (client, args) => updateSkillFromGit(client, { skillId: args.skill_id, ref: args.ref }),
   }),
 ];
