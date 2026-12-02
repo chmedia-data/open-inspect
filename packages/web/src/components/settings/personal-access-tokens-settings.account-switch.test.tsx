@@ -8,7 +8,7 @@ import { useEffect } from "react";
 import { SWRConfig, useSWRConfig } from "swr";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import SettingsPage from "@/app/(app)/settings/page";
+import { SettingsPage } from "./settings-page";
 import { AppAuthBoundary } from "@/components/app-auth-boundary";
 import { useAuthSession } from "@/lib/auth-session";
 import { SettingsShell } from "./settings-shell";

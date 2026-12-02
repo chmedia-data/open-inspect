@@ -1,10 +1,17 @@
-import { Suspense } from "react";
-import { SettingsShell } from "@/components/settings/settings-shell";
+import { SidebarLayout } from "@/components/sidebar-layout";
+import { ActiveTeamProvider } from "@/hooks/use-active-team";
 
-export default function SettingsLayout({ children }: { children: React.ReactNode }) {
+/**
+ * A settings URL loaded directly shows the settings modal (rendered by the `@modal` slot) over the
+ * app shell, so closing it lands on the app rather than a blank page.
+ */
+export default function SettingsBackgroundLayout({ children }: { children: React.ReactNode }) {
   return (
-    <Suspense fallback={null}>
-      <SettingsShell>{children}</SettingsShell>
-    </Suspense>
+    <ActiveTeamProvider>
+      <SidebarLayout>
+        <div className="h-full bg-background" />
+        {children}
+      </SidebarLayout>
+    </ActiveTeamProvider>
   );
 }

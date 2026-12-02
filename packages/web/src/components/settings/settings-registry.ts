@@ -35,8 +35,19 @@ interface SettingsItemDefinition {
   requiresRepoImages?: boolean;
 }
 
+/** Personal settings affect only the signed-in user; workspace settings are shared or administrative. */
+export type SettingsScope = "personal" | "workspace";
+
+export const SETTINGS_SCOPE_LABELS: Record<SettingsScope, string> = {
+  personal: "Personal Settings",
+  workspace: "Workspace Settings",
+};
+
 interface SettingsGroupDefinition {
   label: string;
+  scope: SettingsScope;
+  /** Rendered first in its scope's navigation, without a section heading. */
+  ungrouped?: true;
   items: readonly SettingsItemDefinition[];
 }
 
@@ -54,10 +65,12 @@ function lazyPanel(load: () => Promise<ComponentType>): LazyExoticComponent<Comp
   return lazy(async () => ({ default: await load() }));
 }
 
-/** Settings categories and the permissions required for users to see them. */
+/** Settings categories, their navigation groups, and the permissions required to see them. */
 export const SETTINGS_GROUPS = [
   {
     label: "Personal",
+    scope: "personal",
+    ungrouped: true,
     items: [
       {
         id: "appearance",
@@ -68,31 +81,6 @@ export const SETTINGS_GROUPS = [
         visibility: publicSettings,
         panel: lazyPanel(() =>
           import("./appearance-settings").then(({ AppearanceSettings }) => AppearanceSettings)
-        ),
-      },
-      {
-        id: "memories",
-        label: "Memories",
-        description: "Personal knowledge and instructions",
-        keywords: "memory facts directives context",
-        icon: SparkleIcon,
-        // Session creators need the inclusion preference even without catalog management.
-        visibility: anyOf("memories.manage_own", "sessions.create"),
-        panel: lazyPanel(() =>
-          import("./memories-settings").then((module) => module.MemoriesSettings)
-        ),
-      },
-      {
-        id: "access-tokens",
-        label: "Access tokens",
-        description: "Tokens for tools that call the API as you",
-        keywords: "personal access token api mcp pat credentials",
-        icon: KeyIcon,
-        visibility: publicSettings,
-        panel: lazyPanel(() =>
-          import("./personal-access-tokens-settings").then(
-            ({ PersonalAccessTokensSettings }) => PersonalAccessTokensSettings
-          )
         ),
       },
       {
@@ -109,6 +97,24 @@ export const SETTINGS_GROUPS = [
         ),
       },
       {
+        id: "memories",
+        label: "Memories",
+        description: "Personal knowledge and instructions",
+        keywords: "memory facts directives context",
+        icon: SparkleIcon,
+        // Session creators need the inclusion preference even without catalog management.
+        visibility: anyOf("memories.manage_own", "sessions.create"),
+        panel: lazyPanel(() =>
+          import("./memories-settings").then((module) => module.MemoriesSettings)
+        ),
+      },
+    ],
+  },
+  {
+    label: "API & MCP",
+    scope: "personal",
+    items: [
+      {
         id: "mcp-connections",
         label: "Connections",
         description: "Connect your personal MCP accounts",
@@ -121,10 +127,75 @@ export const SETTINGS_GROUPS = [
           )
         ),
       },
+      {
+        id: "access-tokens",
+        label: "Access tokens",
+        description: "Tokens for tools that call the API as you",
+        keywords: "personal access token api mcp pat credentials",
+        icon: KeyIcon,
+        visibility: publicSettings,
+        panel: lazyPanel(() =>
+          import("./personal-access-tokens-settings").then(
+            ({ PersonalAccessTokensSettings }) => PersonalAccessTokensSettings
+          )
+        ),
+      },
     ],
   },
   {
-    label: "Sessions",
+    label: "Workspace",
+    scope: "workspace",
+    ungrouped: true,
+    items: [
+      {
+        id: "workspace",
+        label: "Workspace access",
+        description: "Manage sign-in rules, members and roles",
+        keywords: "rbac permissions users access allowlist sign-in email domain GitHub onboarding",
+        icon: DataControlsIcon,
+        visibility: anyOf("workspace.members.read", "workspace.roles.read"),
+        panel: lazyPanel(() =>
+          import("./workspace-settings").then(({ WorkspaceSettings }) => WorkspaceSettings)
+        ),
+      },
+      {
+        id: "teams",
+        label: "Teams",
+        description: "Manage team membership and defaults",
+        keywords: "teams members leads visibility",
+        icon: DataControlsIcon,
+        visibility: anyOf("workspace.members.manage", { teamCapability: "canEditMetadata" }),
+        panel: lazyPanel(() =>
+          import("./teams-settings").then(({ TeamsSettings }) => TeamsSettings)
+        ),
+      },
+      {
+        id: "integrations",
+        label: "Integrations",
+        description: "Connect external tools and services",
+        keywords: "github slack linear vnc code server",
+        icon: IntegrationsIcon,
+        visibility: anyOf("integrations.read"),
+        panel: lazyPanel(() =>
+          import("./integrations-settings").then(({ IntegrationsSettings }) => IntegrationsSettings)
+        ),
+      },
+      {
+        id: "mcp-servers",
+        label: "MCP Servers",
+        description: "Configure local and remote MCP servers",
+        keywords: "tools protocol command url",
+        icon: TerminalIcon,
+        visibility: anyOf("mcp_servers.read"),
+        panel: lazyPanel(() =>
+          import("./mcp-servers-settings").then(({ McpServersSettings }) => McpServersSettings)
+        ),
+      },
+    ],
+  },
+  {
+    label: "Agent",
+    scope: "workspace",
     items: [
       {
         id: "models",
@@ -151,17 +222,6 @@ export const SETTINGS_GROUPS = [
         ),
       },
       {
-        id: "shared-memories",
-        label: "Shared memories",
-        description: "Repository and environment knowledge",
-        keywords: "memory facts directives proposals",
-        icon: SparkleIcon,
-        visibility: anyOf("repositories.read", "environments.read"),
-        panel: lazyPanel(() =>
-          import("./memories-settings").then((module) => module.SharedMemoriesSettings)
-        ),
-      },
-      {
         id: "skills",
         label: "Skills",
         description: "Manage shared skills and profiles",
@@ -172,57 +232,23 @@ export const SETTINGS_GROUPS = [
           import("./skills-settings").then(({ SkillsSettings }) => SkillsSettings)
         ),
       },
+      {
+        id: "shared-memories",
+        label: "Shared memories",
+        description: "Repository and environment knowledge",
+        keywords: "memory facts directives proposals",
+        icon: SparkleIcon,
+        visibility: anyOf("repositories.read", "environments.read"),
+        panel: lazyPanel(() =>
+          import("./memories-settings").then((module) => module.SharedMemoriesSettings)
+        ),
+      },
     ],
   },
   {
-    label: "Workspace",
+    label: "Runtime",
+    scope: "workspace",
     items: [
-      {
-        id: "workspace",
-        label: "Workspace access",
-        description: "Manage sign-in rules, members and roles",
-        keywords: "rbac permissions users access allowlist sign-in email domain GitHub onboarding",
-        icon: DataControlsIcon,
-        visibility: anyOf("workspace.members.read", "workspace.roles.read"),
-        panel: lazyPanel(() =>
-          import("./workspace-settings").then(({ WorkspaceSettings }) => WorkspaceSettings)
-        ),
-      },
-      {
-        id: "teams",
-        label: "Teams",
-        description: "Manage team membership and defaults",
-        keywords: "teams members leads visibility",
-        icon: DataControlsIcon,
-        visibility: anyOf("workspace.members.manage", { teamCapability: "canEditMetadata" }),
-        panel: lazyPanel(() =>
-          import("./teams-settings").then(({ TeamsSettings }) => TeamsSettings)
-        ),
-      },
-      {
-        id: "workspace-access-tokens",
-        label: "Access token policy",
-        description: "Govern members' personal access tokens",
-        keywords: "personal access token api mcp pat revoke kill switch lifetime",
-        icon: KeyIcon,
-        visibility: anyOf("workspace.personal_access_tokens.manage"),
-        panel: lazyPanel(() =>
-          import("./personal-access-token-admin-settings").then(
-            ({ PersonalAccessTokenAdminSettings }) => PersonalAccessTokenAdminSettings
-          )
-        ),
-      },
-      {
-        id: "audit-log",
-        label: "Audit log",
-        description: "Review workspace activity and access decisions",
-        keywords: "audit security history events authorization operations compliance",
-        icon: ClockIcon,
-        visibility: anyOf("workspace.audit.read"),
-        panel: lazyPanel(() =>
-          import("./audit-log-settings").then(({ AuditLogSettings }) => AuditLogSettings)
-        ),
-      },
       {
         id: "environments",
         label: "Environments",
@@ -249,22 +275,6 @@ export const SETTINGS_GROUPS = [
         ),
       },
       {
-        id: "scm",
-        label: "Source control",
-        description: "Configure pull request behavior",
-        keywords: "scm git pull request merge draft",
-        icon: GitPrIcon,
-        visibility: anyOf("integrations.read"),
-        panel: lazyPanel(() =>
-          import("./scm-settings").then(({ ScmSettingsPage }) => ScmSettingsPage)
-        ),
-      },
-    ],
-  },
-  {
-    label: "System",
-    items: [
-      {
         id: "sandbox",
         label: "Sandbox",
         description: "Set runtime resources and access",
@@ -288,25 +298,44 @@ export const SETTINGS_GROUPS = [
         ),
       },
       {
-        id: "integrations",
-        label: "Integrations",
-        description: "Connect external tools and services",
-        keywords: "github slack linear vnc code server",
-        icon: IntegrationsIcon,
+        id: "scm",
+        label: "Source control",
+        description: "Configure pull request behavior",
+        keywords: "scm git pull request merge draft",
+        icon: GitPrIcon,
         visibility: anyOf("integrations.read"),
         panel: lazyPanel(() =>
-          import("./integrations-settings").then(({ IntegrationsSettings }) => IntegrationsSettings)
+          import("./scm-settings").then(({ ScmSettingsPage }) => ScmSettingsPage)
+        ),
+      },
+    ],
+  },
+  {
+    label: "Governance",
+    scope: "workspace",
+    items: [
+      {
+        id: "workspace-access-tokens",
+        label: "Access token policy",
+        description: "Govern members' personal access tokens",
+        keywords: "personal access token api mcp pat revoke kill switch lifetime",
+        icon: KeyIcon,
+        visibility: anyOf("workspace.personal_access_tokens.manage"),
+        panel: lazyPanel(() =>
+          import("./personal-access-token-admin-settings").then(
+            ({ PersonalAccessTokenAdminSettings }) => PersonalAccessTokenAdminSettings
+          )
         ),
       },
       {
-        id: "mcp-servers",
-        label: "MCP Servers",
-        description: "Configure local and remote MCP servers",
-        keywords: "tools protocol command url",
-        icon: TerminalIcon,
-        visibility: anyOf("mcp_servers.read"),
+        id: "audit-log",
+        label: "Audit log",
+        description: "Review workspace activity and access decisions",
+        keywords: "audit security history events authorization operations compliance",
+        icon: ClockIcon,
+        visibility: anyOf("workspace.audit.read"),
         panel: lazyPanel(() =>
-          import("./mcp-servers-settings").then(({ McpServersSettings }) => McpServersSettings)
+          import("./audit-log-settings").then(({ AuditLogSettings }) => AuditLogSettings)
         ),
       },
       {
@@ -403,23 +432,53 @@ function isSettingsItemAvailable(item: SettingsItem, repoImagesEnabled: boolean)
 /** Returns settings groups filtered to categories the user may view and the current search. */
 export function getSettingsGroups({
   query = DEFAULT_SETTINGS_QUERY,
+  scope,
   repoImagesEnabled = supportsRepoImages(),
   hasPermission,
   canEditTeam = false,
 }: {
   query?: string;
+  /** Limits the groups to one scope; all scopes when omitted. */
+  scope?: SettingsScope;
   repoImagesEnabled?: boolean;
   hasPermission: (permission: PermissionId) => boolean;
   canEditTeam?: boolean;
 }) {
-  return SETTINGS_GROUPS.map((group) => ({
-    ...group,
-    items: group.items.filter((item) => {
-      if (!isSettingsItemAvailable(item, repoImagesEnabled)) return false;
-      if (!canViewSettingsCategory(item.id, hasPermission, canEditTeam)) return false;
-      return matchesSearchTerms(`${item.label} ${item.description} ${item.keywords}`, query);
-    }),
-  })).filter((group) => group.items.length > 0);
+  return SETTINGS_GROUPS.filter((group) => !scope || group.scope === scope)
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => {
+        if (!isSettingsItemAvailable(item, repoImagesEnabled)) return false;
+        if (!canViewSettingsCategory(item.id, hasPermission, canEditTeam)) return false;
+        return matchesSearchTerms(`${item.label} ${item.description} ${item.keywords}`, query);
+      }),
+    }))
+    .filter((group) => group.items.length > 0);
+}
+
+/** Returns whether a category is a personal or a workspace setting. */
+export function getSettingsScope(category: SettingsCategory): SettingsScope {
+  const group = SETTINGS_GROUPS.find((candidate) =>
+    candidate.items.some((item) => item.id === category)
+  );
+  if (!group) throw new Error(`Unknown settings category: ${category}`);
+  return group.scope;
+}
+
+/**
+ * The category a scope opens on: the workspace default when it belongs to the scope and is
+ * visible, otherwise the scope's first visible category, or null when the user sees none.
+ */
+export function getScopeEntryCategory(
+  scope: SettingsScope,
+  options: {
+    repoImagesEnabled?: boolean;
+    hasPermission: (permission: PermissionId) => boolean;
+    canEditTeam?: boolean;
+  }
+): SettingsCategory | null {
+  const items = getSettingsGroups({ ...options, scope }).flatMap((group) => group.items);
+  return items.find((item) => item.id === DEFAULT_SETTINGS_CATEGORY)?.id ?? items[0]?.id ?? null;
 }
 
 /** Returns the user-facing label for a settings category. */

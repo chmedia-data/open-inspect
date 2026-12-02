@@ -10,6 +10,7 @@ import {
 import { browserApiFetch } from "@/lib/browser-api-fetch";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { SettingsCard, SettingsPageHeader } from "./settings-ui";
 
 const labels = {
   connected: "Connected",
@@ -89,33 +90,45 @@ export function McpConnectionsSettings() {
     }
   }
   return (
-    <section className="space-y-6">
-      <div>
-        <h2 className="text-lg font-medium">Your MCP connections</h2>
-        <p className="text-sm text-muted-foreground">
-          Connect your own account to use integrations with your permissions. Connections belong to
-          you; session outputs remain shared.
-        </p>
-      </div>
-      {isLoading && <p>Loading connections…</p>}
+    <section>
+      <SettingsPageHeader
+        title="Your MCP connections"
+        description="Connect your own account to use integrations with your permissions. Connections belong to you; session outputs remain shared."
+      />
+      {isLoading && <p className="text-sm text-muted-foreground">Loading connections…</p>}
       {error && <p role="alert">Unable to load your connections.</p>}
       {!isLoading && !error && !data?.connections.length && (
-        <p className="text-sm text-muted-foreground">
-          No personal integrations are available. An administrator can add one in MCP Servers.
-        </p>
+        <SettingsCard>
+          <p className="text-sm text-muted-foreground">
+            No personal integrations are available. An administrator can add one in MCP Servers.
+          </p>
+        </SettingsCard>
       )}
       {data?.connections.map((connection) => (
-        <div key={connection.serverId} className="space-y-4 rounded-md border p-4">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <h3 className="font-medium">{connection.name}</h3>
-              <p className="text-sm text-muted-foreground">
-                Personal OAuth · {labels[connection.status]}
-                {!connection.enabled ? " · Unavailable" : ""}
-              </p>
-            </div>
-            <div className="flex gap-2">
+        <SettingsCard
+          key={connection.serverId}
+          title={connection.name}
+          description={
+            <>
+              Personal OAuth · {labels[connection.status]}
+              {!connection.enabled ? " · Unavailable" : ""}
+            </>
+          }
+          actions={
+            <>
+              {connection.status !== "not_connected" && connection.status !== "disconnected" && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy !== null}
+                  onClick={() => void act(connection.serverId, true)}
+                >
+                  Disconnect
+                </Button>
+              )}
               <Button
+                variant="solid"
+                size="sm"
                 disabled={busy !== null || !connection.enabled}
                 onClick={() =>
                   void act(connection.serverId, false, connection.redirect === "loopback")
@@ -125,17 +138,9 @@ export function McpConnectionsSettings() {
                   ? "Connect"
                   : "Reconnect"}
               </Button>
-              {connection.status !== "not_connected" && connection.status !== "disconnected" && (
-                <Button
-                  variant="outline"
-                  disabled={busy !== null}
-                  onClick={() => void act(connection.serverId, true)}
-                >
-                  Disconnect
-                </Button>
-              )}
-            </div>
-          </div>
+            </>
+          }
+        >
           {pending?.serverId === connection.serverId && (
             <form
               className="space-y-2"
@@ -172,7 +177,7 @@ export function McpConnectionsSettings() {
               </div>
             </form>
           )}
-        </div>
+        </SettingsCard>
       ))}
       <p className="text-xs text-muted-foreground">
         Disconnecting prevents new use through Open Inspect. It does not undo actions already

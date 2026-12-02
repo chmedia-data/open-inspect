@@ -1,25 +1,17 @@
 // @vitest-environment jsdom
 /// <reference types="@testing-library/jest-dom" />
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import * as matchers from "@testing-library/jest-dom/matchers";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SettingsNav } from "./settings-nav";
-import { SettingsViewportProvider } from "./settings-viewport-context";
-import { resolveSettingsCategory } from "./settings-registry";
-import { RouterContext } from "next/dist/shared/lib/router-context.shared-runtime";
-import { SettingsMobileHeader } from "./settings-mobile-header";
-import {
-  SettingsNavigationGuardProvider,
-  useSettingsUnsavedChanges,
-} from "./settings-navigation-guard";
+import { getSettingsScope, resolveSettingsCategory } from "./settings-registry";
 
 expect.extend(matchers);
 
 const mocks = vi.hoisted(() => ({
-  isMobile: false,
   repoImagesEnabled: true,
   allowedPermissions: null as Set<string> | null,
   canEditTeam: false,
@@ -45,99 +37,19 @@ vi.mock("@/hooks/use-teams", () => ({
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-  mocks.isMobile = false;
   mocks.repoImagesEnabled = true;
   mocks.allowedPermissions = null;
   mocks.canEditTeam = false;
 });
 
-describe("Settings exit links", () => {
-  it.each(["Back to app", "Close settings"])(
-    "guards %s without blocking modifier or new-tab clicks",
-    (label) => {
-      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-      const router = {
-        route: "/settings",
-        pathname: "/settings",
-        query: {},
-        asPath: "/settings?tab=workspace",
-        basePath: "",
-        isLocaleDomain: false,
-        isReady: true,
-        isPreview: false,
-        isFallback: false,
-        push: vi.fn().mockResolvedValue(true),
-        replace: vi.fn().mockResolvedValue(true),
-        prefetch: vi.fn().mockResolvedValue(undefined),
-        reload: vi.fn(),
-        back: vi.fn(),
-        forward: vi.fn(),
-        beforePopState: vi.fn(),
-        events: { on: vi.fn(), off: vi.fn(), emit: vi.fn() },
-      };
-      function Editor() {
-        useSettingsUnsavedChanges(true);
-        return <input aria-label="Draft rule" defaultValue="unfinished@example.com" />;
-      }
-      render(
-        <RouterContext.Provider value={router}>
-          <SettingsNavigationGuardProvider>
-            <Editor />
-            <SettingsViewportProvider value={false}>
-              {label === "Back to app" ? (
-                <SettingsNav activeCategory="workspace" onSelect={vi.fn()} />
-              ) : (
-                <SettingsMobileHeader title="Workspace access" />
-              )}
-            </SettingsViewportProvider>
-          </SettingsNavigationGuardProvider>
-        </RouterContext.Provider>
-      );
-      const link = screen.getByRole("link", { name: label });
-      const prevented: boolean[] = [];
-      const observeBrowserClick = (event: MouseEvent) => {
-        prevented.push(event.defaultPrevented);
-        // Record default handling after React, then suppress jsdom's unsupported navigation.
-        event.preventDefault();
-      };
-      window.addEventListener("click", observeBrowserClick);
-      try {
-        for (const modifier of ["ctrlKey", "metaKey", "shiftKey", "altKey"]) {
-          fireEvent.click(link, { [modifier]: true });
-        }
-        link.setAttribute("target", "_blank");
-        fireEvent.click(link);
-        link.removeAttribute("target");
-      } finally {
-        window.removeEventListener("click", observeBrowserClick);
-      }
-      expect(prevented).toEqual([false, false, false, false, false]);
-      expect(confirm).not.toHaveBeenCalled();
-      expect(router.push).not.toHaveBeenCalled();
-
-      fireEvent.click(link);
-      expect(confirm).toHaveBeenCalledWith("Discard unsaved changes?");
-      expect(router.push).not.toHaveBeenCalled();
-      expect(screen.getByRole("textbox", { name: "Draft rule" })).toHaveValue(
-        "unfinished@example.com"
-      );
-
-      confirm.mockReturnValue(true);
-      fireEvent.click(link);
-      expect(router.push).toHaveBeenCalledOnce();
-    }
-  );
-});
-
 function renderSettingsNav(
-  props: Omit<ComponentProps<typeof SettingsNav>, "onSelect"> & {
+  props: Omit<ComponentProps<typeof SettingsNav>, "onSelect" | "scope"> & {
     onSelect?: ComponentProps<typeof SettingsNav>["onSelect"];
+    scope?: ComponentProps<typeof SettingsNav>["scope"];
   }
 ) {
   return render(
-    <SettingsViewportProvider value={mocks.isMobile}>
-      <SettingsNav onSelect={vi.fn()} {...props} />
-    </SettingsViewportProvider>
+    <SettingsNav onSelect={vi.fn()} scope={getSettingsScope(props.activeCategory)} {...props} />
   );
 }
 
@@ -159,36 +71,71 @@ describe("SettingsNav", () => {
     ).toBe("environments");
   });
 
-  it("groups settings and filters labels, descriptions, and keywords", async () => {
-    const user = userEvent.setup();
+  it("lists the active scope's sections, ungrouped ones first, then labelled groups", () => {
+    renderSettingsNav({ activeCategory: "secrets" });
+
+    const nav = screen.getByRole("navigation", { name: "Settings" });
+    const headings = Array.from(nav.querySelectorAll("h2")).map((heading) => heading.textContent);
+    expect(headings).toEqual(["Agent", "Runtime", "Governance"]);
+    const sections = Array.from(nav.querySelectorAll("button")).map((button) => button.textContent);
+    expect(sections.slice(0, 4)).toEqual([
+      "Workspace access",
+      "Teams",
+      "Integrations",
+      "MCP Servers",
+    ]);
+    expect(screen.queryByRole("button", { name: "Appearance" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Secrets" })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("lists personal sections for a personal category", () => {
     renderSettingsNav({ activeCategory: "appearance" });
 
-    expect(screen.getByRole("heading", { name: "Personal" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Sessions" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Workspace" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "System" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "API & MCP" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Appearance" })).toHaveAttribute(
       "aria-current",
       "page"
     );
+    expect(screen.getByRole("button", { name: "Connections" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Secrets" })).not.toBeInTheDocument();
+  });
+
+  it("searches every scope by label, description, and keywords", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    renderSettingsNav({ activeCategory: "appearance", onSelect });
 
     await user.type(screen.getByRole("searchbox", { name: "Search settings" }), "request source");
 
-    expect(screen.getByRole("button", { name: "Source control" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Runtime" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Appearance" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Source control" }));
+    expect(onSelect).toHaveBeenCalledWith("scm");
+
+    await user.clear(screen.getByRole("searchbox", { name: "Search settings" }));
+    await user.type(screen.getByRole("searchbox", { name: "Search settings" }), "zzzz");
+    expect(screen.getByText(/No settings match/)).toBeInTheDocument();
   });
 
-  it("shows descriptions and opens a selected setting on mobile", async () => {
-    mocks.isMobile = true;
-    const onSelect = vi.fn();
+  it("focuses the search with / and clears it with Escape", async () => {
     const user = userEvent.setup();
-    renderSettingsNav({ activeCategory: "secrets", onSelect });
+    renderSettingsNav({ activeCategory: "appearance" });
+    const search = screen.getByRole("searchbox", { name: "Search settings" });
 
-    expect(screen.getByText("Theme and code highlighting")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /Appearance/ }));
+    await user.keyboard("/");
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("");
 
-    expect(onSelect).toHaveBeenCalledWith("appearance", expect.any(HTMLButtonElement));
-    expect(screen.getByRole("button", { name: /Secrets/ })).toHaveAttribute("aria-current", "page");
+    await user.type(search, "theme");
+    await user.keyboard("{Escape}");
+    expect(search).toHaveValue("");
+  });
+
+  it("links help resources in a new tab", () => {
+    renderSettingsNav({ activeCategory: "appearance" });
+
+    expect(screen.getByRole("link", { name: /Documentation/ })).toHaveAttribute("target", "_blank");
+    expect(screen.getByRole("link", { name: /Report a bug/ })).toHaveAttribute("target", "_blank");
   });
 
   it("uses the shared focus treatment for navigation and search", () => {
@@ -214,6 +161,8 @@ describe("SettingsNav", () => {
     expect(screen.getByRole("button", { name: "Appearance" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Keyboard" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Connections" })).toBeInTheDocument();
+    cleanup();
+    renderSettingsNav({ activeCategory: "appearance", scope: "workspace" });
     expect(screen.queryByRole("button", { name: "Secrets" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Workspace access" })).not.toBeInTheDocument();
   });
@@ -237,7 +186,7 @@ describe("SettingsNav", () => {
 
   it("hides secrets from repository secret managers without repository read access", () => {
     mocks.allowedPermissions = new Set(["repositories.secrets.manage"]);
-    renderSettingsNav({ activeCategory: "appearance" });
+    renderSettingsNav({ activeCategory: "appearance", scope: "workspace" });
 
     expect(screen.queryByRole("button", { name: "Secrets" })).not.toBeInTheDocument();
   });

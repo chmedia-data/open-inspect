@@ -49,6 +49,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { PersonalAccessTokenPermissionPicker } from "./personal-access-token-permission-picker";
 import { useSettingsUnsavedChanges } from "./settings-navigation-guard";
+import { SettingsCard, SettingsPageHeader } from "./settings-ui";
 
 const LIFETIME_DAYS = [7, 30, 90, 180, 365] as const;
 const DEFAULT_LIFETIME_DAYS = 30;
@@ -190,35 +191,34 @@ function PersonalAccessTokensPanel() {
 
   return (
     <div>
-      <div className="mb-1 flex items-center justify-between">
-        <h2 className="text-xl font-semibold text-foreground">Access tokens</h2>
-        {issuance.phase === "idle" && canIssue && (
-          <Button
-            onClick={() =>
-              setIssuance({
-                phase: "editing",
-                draft: {
-                  name: "",
-                  expiresInDays: fitLifetime(DEFAULT_LIFETIME_DAYS, lifetimes),
-                  permissions: new Set(),
-                },
-              })
-            }
-            variant="outline"
-            size="sm"
-          >
-            <span className="inline-flex items-center gap-1">
-              <PlusIcon className="h-3.5 w-3.5" />
-              New token
-            </span>
-          </Button>
-        )}
-      </div>
-      <p className="mb-6 text-sm text-muted-foreground">
-        Personal access tokens let tools such as the Open-Inspect MCP server call the API as you. A
-        token can do only what you grant it, and never more than your role allows. Tokens cannot
-        create or revoke tokens.
-      </p>
+      <SettingsPageHeader
+        title="Access tokens"
+        description="Personal access tokens let tools such as the Open-Inspect MCP server call the API as you. A token can do only what you grant it, and never more than your role allows. Tokens cannot create or revoke tokens."
+        actions={
+          issuance.phase === "idle" &&
+          canIssue && (
+            <Button
+              onClick={() =>
+                setIssuance({
+                  phase: "editing",
+                  draft: {
+                    name: "",
+                    expiresInDays: fitLifetime(DEFAULT_LIFETIME_DAYS, lifetimes),
+                    permissions: new Set(),
+                  },
+                })
+              }
+              variant="solid"
+              size="sm"
+            >
+              <span className="inline-flex items-center gap-1">
+                <PlusIcon className="h-3.5 w-3.5" />
+                New token
+              </span>
+            </Button>
+          )
+        }
+      />
 
       {disabled && (
         <div
@@ -249,28 +249,33 @@ function PersonalAccessTokensPanel() {
         />
       )}
 
-      {loading ? (
-        <div className="text-sm text-muted-foreground">Loading...</div>
-      ) : error ? (
-        <div className="text-sm text-destructive">Failed to load access tokens.</div>
-      ) : tokens.length === 0 ? (
-        <div className="py-8 text-center text-sm text-muted-foreground">
-          No access tokens. Create one for each tool or machine that needs API access.
-        </div>
-      ) : (
-        <ul className="space-y-2" aria-label="Access tokens">
-          {tokens.map((token) => (
-            <TokenRow
-              key={token.id}
-              token={token}
-              expiresAt={
-                policy ? personalAccessTokenEffectiveExpiry(token, policy) : token.expiresAt
-              }
-              onRevoke={() => setRevokeTarget(token)}
-            />
-          ))}
-        </ul>
-      )}
+      <SettingsCard title="Your tokens" bodyClassName={tokens.length > 0 ? "px-0 pb-0" : undefined}>
+        {loading ? (
+          <div className="text-sm text-muted-foreground">Loading...</div>
+        ) : error ? (
+          <div className="text-sm text-destructive">Failed to load access tokens.</div>
+        ) : tokens.length === 0 ? (
+          <div className="py-6 text-center text-sm text-muted-foreground">
+            No access tokens. Create one for each tool or machine that needs API access.
+          </div>
+        ) : (
+          <ul
+            className="divide-y divide-border-muted border-t border-border-muted"
+            aria-label="Access tokens"
+          >
+            {tokens.map((token) => (
+              <TokenRow
+                key={token.id}
+                token={token}
+                expiresAt={
+                  policy ? personalAccessTokenEffectiveExpiry(token, policy) : token.expiresAt
+                }
+                onRevoke={() => setRevokeTarget(token)}
+              />
+            ))}
+          </ul>
+        )}
+      </SettingsCard>
 
       <IssuedTokenDialog
         token={issuance.phase === "issued" ? issuance.token : null}
@@ -324,7 +329,7 @@ function TokenForm({
 
   return (
     <form
-      className="mb-6 rounded-md border border-border p-4"
+      className="mb-6 rounded-lg border border-border bg-card p-5"
       aria-label="New access token"
       onSubmit={(event) => {
         event.preventDefault();
@@ -398,7 +403,7 @@ function TokenForm({
         </fieldset>
 
         <div className="flex gap-2">
-          <Button type="submit" size="sm">
+          <Button type="submit" variant="solid" size="sm">
             {issuing ? "Creating..." : "Create token"}
           </Button>
           <Button type="button" onClick={onCancel} variant="outline" size="sm">
@@ -423,7 +428,7 @@ function TokenRow({
   const now = Date.now();
   const expired = expiresAt <= now;
   return (
-    <li className="rounded-md border border-border bg-card px-4 py-3">
+    <li className="px-5 py-4">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">

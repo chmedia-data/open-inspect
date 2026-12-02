@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
+import { SettingsCard, SettingsPageHeader, SettingsUsage } from "./settings-ui";
 
 type StatusFilter = "all" | "enabled" | "disabled";
 
@@ -191,11 +192,19 @@ function ModelCatalog({
 
   return (
     <div>
-      <h2 className="text-xl font-semibold text-foreground mb-1">Enabled Models</h2>
-      <p className="text-sm text-muted-foreground">
-        Choose which models appear in the model selector across the web UI and Slack bot. Changes
-        are saved automatically.
-      </p>
+      <SettingsPageHeader
+        title="Enabled Models"
+        description="Choose which models appear in the model selector across the web UI and Slack bot. Changes are saved automatically."
+      />
+
+      <SettingsCard title="In the model selector">
+        <SettingsUsage
+          value={enabledModels.size}
+          limit={TOTAL_MODELS}
+          unit="models enabled"
+          label="Models enabled"
+        />
+      </SettingsCard>
 
       <div className="mb-2 space-y-2 pt-4 pb-2">
         <div className="flex flex-wrap items-center gap-2">

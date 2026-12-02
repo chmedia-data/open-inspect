@@ -98,7 +98,7 @@ export function matchGlobalShortcut(
   );
 }
 
-function isEditableElement(target: EventTarget | null) {
+export function isEditableElement(target: EventTarget | null) {
   const HTMLElementCtor = typeof HTMLElement === "undefined" ? null : HTMLElement;
   if (!HTMLElementCtor || !(target instanceof HTMLElementCtor)) return false;
   if (target.isContentEditable) return true;

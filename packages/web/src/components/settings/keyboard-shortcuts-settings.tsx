@@ -16,6 +16,7 @@ import {
   formatShortcut,
 } from "@/lib/keyboard-shortcuts";
 import { cn } from "@/lib/utils";
+import { SettingsCard, SettingsPageHeader } from "./settings-ui";
 
 const SHORTCUT_METADATA = {
   "send-prompt": { label: "Send prompt", description: "Send from a prompt composer" },
@@ -107,10 +108,10 @@ export function KeyboardShortcutsSettings() {
 
   return (
     <div>
-      <h2 className="text-xl font-semibold text-foreground mb-1">Keyboard Shortcuts</h2>
-      <p className="text-sm text-muted-foreground mb-6">
-        Select a shortcut, then press the key combination you want to use.
-      </p>
+      <SettingsPageHeader
+        title="Keyboard Shortcuts"
+        description="Select a shortcut, then press the key combination you want to use."
+      />
 
       {error && (
         <p role="alert" className="mb-4 text-sm text-destructive">
@@ -118,68 +119,77 @@ export function KeyboardShortcutsSettings() {
         </p>
       )}
 
-      <div className="border border-border rounded-md divide-y divide-border-muted">
-        {KEYBOARD_SHORTCUT_ACTIONS.map((action) => {
-          const { label, description } = SHORTCUT_METADATA[action];
-          const duplicate = duplicates.has(action);
-          const active = recording === action;
-          const shortcut = formatShortcut(draft[action]);
-          const errorId = `shortcut-error-${action}`;
-          return (
-            <div key={action} className="flex items-center justify-between gap-4 px-4 py-3">
-              <div>
-                <p className="text-sm text-foreground">{label}</p>
-                <p className="text-xs text-muted-foreground">{description}</p>
-                {duplicate && (
-                  <p id={errorId} className="mt-1 text-xs text-destructive">
-                    This shortcut is already in use.
-                  </p>
-                )}
+      <SettingsCard
+        title="Shortcuts"
+        description={`In the composer, ${formatShortcut(sendShortcut)} sends and ${newlineShortcut} creates a newline.`}
+        actions={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setDraft(DEFAULT_KEYBOARD_SHORTCUTS);
+                setRecording(null);
+              }}
+              disabled={isDefault || saving}
+            >
+              Reset to defaults
+            </Button>
+            <Button
+              variant="solid"
+              size="sm"
+              onClick={handleSave}
+              disabled={!dirty || duplicates.size > 0 || saving}
+            >
+              {saving ? "Saving..." : "Save"}
+            </Button>
+          </>
+        }
+        bodyClassName="px-0 pb-0"
+      >
+        <div className="divide-y divide-border-muted border-t border-border-muted">
+          {KEYBOARD_SHORTCUT_ACTIONS.map((action) => {
+            const { label, description } = SHORTCUT_METADATA[action];
+            const duplicate = duplicates.has(action);
+            const active = recording === action;
+            const shortcut = formatShortcut(draft[action]);
+            const errorId = `shortcut-error-${action}`;
+            return (
+              <div key={action} className="flex items-center justify-between gap-4 px-4 py-3">
+                <div>
+                  <p className="text-sm text-foreground">{label}</p>
+                  <p className="text-xs text-muted-foreground">{description}</p>
+                  {duplicate && (
+                    <p id={errorId} className="mt-1 text-xs text-destructive">
+                      This shortcut is already in use.
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  aria-label={`${active ? "Recording" : "Record"} shortcut for ${label}. Current shortcut ${shortcut}`}
+                  aria-pressed={active}
+                  data-captures-escape={active ? "" : undefined}
+                  aria-invalid={duplicate || undefined}
+                  aria-describedby={duplicate ? errorId : undefined}
+                  onClick={() => setRecording((current) => (current === action ? null : action))}
+                  onKeyDown={(event) => handleKeyDown(action, event)}
+                  className={cn(
+                    "min-w-32 rounded-sm border px-3 py-2 text-sm font-medium transition-colors",
+                    active
+                      ? "border-ring bg-accent/10 text-accent ring-2 ring-ring/40"
+                      : "border-border bg-muted text-foreground hover:border-foreground/30",
+                    duplicate && "border-destructive text-destructive"
+                  )}
+                >
+                  {active ? "Press shortcut" : shortcut}
+                </button>
               </div>
-              <button
-                type="button"
-                aria-label={`${active ? "Recording" : "Record"} shortcut for ${label}. Current shortcut ${shortcut}`}
-                aria-pressed={active}
-                aria-invalid={duplicate || undefined}
-                aria-describedby={duplicate ? errorId : undefined}
-                onClick={() => setRecording((current) => (current === action ? null : action))}
-                onKeyDown={(event) => handleKeyDown(action, event)}
-                className={cn(
-                  "min-w-32 rounded-sm border px-3 py-2 text-sm font-medium transition-colors",
-                  active
-                    ? "border-ring bg-accent/10 text-accent ring-2 ring-ring/40"
-                    : "border-border bg-muted text-foreground hover:border-foreground/30",
-                  duplicate && "border-destructive text-destructive"
-                )}
-              >
-                {active ? "Press shortcut" : shortcut}
-              </button>
-            </div>
-          );
-        })}
-      </div>
-
-      <p className="mt-4 text-sm text-muted-foreground">
-        In the composer, {formatShortcut(sendShortcut)} sends and {newlineShortcut} creates a
-        newline.
-      </p>
-
-      <div className="mt-6 flex gap-3">
-        <Button onClick={handleSave} disabled={!dirty || duplicates.size > 0 || saving}>
-          {saving ? "Saving..." : "Save"}
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => {
-            setDraft(DEFAULT_KEYBOARD_SHORTCUTS);
-            setRecording(null);
-          }}
-          disabled={isDefault || saving}
-        >
-          Reset to defaults
-        </Button>
-      </div>
+            );
+          })}
+        </div>
+      </SettingsCard>
     </div>
   );
 }
