@@ -305,7 +305,7 @@ export function SessionListItem({
                   ? "font-semibold text-foreground"
                   : isActive
                     ? "font-medium text-foreground"
-                    : "text-foreground/90"
+                    : "text-foreground"
               }`}
             >
               {displayTitle}
