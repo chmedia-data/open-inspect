@@ -2,22 +2,22 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useMemo, useCallback, useEffect, useState, type ReactNode } from "react";
+import { useMemo, useCallback, useEffect, useState, type ComponentType } from "react";
 import { useAuthSession } from "@/lib/auth-session";
 import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import { useIsMobile } from "@/hooks/use-media-query";
 import { useSidebarSessions } from "@/hooks/use-sidebar-sessions";
-import type { SessionItem } from "@/hooks/use-sidebar-sessions";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   SidebarIcon,
   PlusIcon,
   SearchIcon,
-  ChevronDownIcon,
   ChevronRightIcon,
+  FolderIcon,
+  ArchiveIcon,
 } from "@/components/ui/icons";
 import { PRIMARY_APP_DESTINATIONS, SETTINGS_DESTINATION } from "@/components/app-destinations";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useEnvironments } from "@/hooks/use-environments";
 import { SessionWithChildren } from "@/components/session-with-children";
 import { MarkAllReadButton } from "@/components/mark-all-read-button";
@@ -25,30 +25,35 @@ import { UserMenu } from "@/components/sidebar-user-menu";
 import { useCurrentUserAuthorization } from "@/hooks/use-current-user-authorization";
 import { buildSessionsHref } from "@/lib/session-discovery";
 import { useActiveTeam } from "@/hooks/use-active-team";
+import {
+  filterSidebarSessions,
+  formatSidebarCount,
+  groupSessionsByRepository,
+  type SidebarStatusFilter,
+} from "@/lib/sidebar-session-groups";
 import { TeamSwitcher } from "./team-switcher";
 
 export type { SessionItem } from "@/hooks/use-sidebar-sessions";
-/** Archived work is discovered on the Sessions page; unarchiving stays in Settings. */
-type SessionGroupId = "needs-attention" | "in-progress" | "recent";
 
-const DEFAULT_SESSION_GROUP_EXPANDED_STATE: Record<SessionGroupId, boolean> = {
-  "needs-attention": true,
-  "in-progress": true,
-  recent: true,
-};
-const SESSION_GROUP_EXPANDED_STORAGE_KEY_PREFIX = "open-inspect-session-sidebar-expanded:";
+const COLLAPSED_REPOSITORIES_STORAGE_KEY = "open-inspect-session-sidebar-collapsed-repositories";
 /** Varied title widths so the placeholder rows read as a list rather than a block. */
-const SESSION_SKELETON_TITLE_WIDTHS = [
-  "w-3/4",
-  "w-1/2",
-  "w-2/3",
-  "w-5/6",
-  "w-3/5",
-  "w-2/3",
-  "w-1/2",
-];
+const SESSION_SKELETON_TITLE_WIDTHS = ["w-3/4", "w-1/2", "w-2/3", "w-5/6", "w-3/5", "w-2/3"];
 
-/** Mirrors a group header followed by `SessionListItem` rows so loading doesn't shift the list. */
+type CategoryKey = "needsAttention" | "inProgress" | "finished";
+
+/** Which inbox categories a status filter shows, and how each names itself in errors. */
+const CATEGORY_KEYS_BY_FILTER: Record<SidebarStatusFilter | "all", CategoryKey[]> = {
+  all: ["needsAttention", "inProgress", "finished"],
+  attention: ["needsAttention"],
+  running: ["inProgress"],
+};
+const CATEGORY_ERROR_LABELS: Record<CategoryKey, string> = {
+  needsAttention: "sessions that need you",
+  inProgress: "running sessions",
+  finished: "recent sessions",
+};
+
+/** Mirrors group headers followed by single-line rows so loading doesn't shift the list. */
 function SessionListSkeleton() {
   return (
     <div
@@ -56,17 +61,21 @@ function SessionListSkeleton() {
       aria-label="Loading sessions"
       className="animate-pulse motion-reduce:animate-none"
     >
-      <div className="flex min-h-10 items-center px-4">
-        <div className="h-3 w-24 rounded bg-muted" />
-      </div>
-      {SESSION_SKELETON_TITLE_WIDTHS.map((titleWidth, index) => (
-        <div key={index} className="border-l-2 border-l-transparent px-4 py-2.5">
-          <div className="flex h-5 items-center">
-            <div className={`h-3.5 rounded bg-muted ${titleWidth}`} />
+      {[0, 1].map((group) => (
+        <div key={group} className="pt-2">
+          <div className="flex h-7 items-center gap-2 px-3">
+            <div className="h-3 w-3 rounded-sm bg-muted" />
+            <div className="h-2.5 w-20 rounded bg-muted" />
+            <div className="h-px flex-1 bg-muted" />
           </div>
-          <div className="mt-0.5 flex h-4 items-center">
-            <div className="h-3 w-32 rounded bg-muted" />
-          </div>
+          {SESSION_SKELETON_TITLE_WIDTHS.slice(group * 2, group * 2 + 4).map(
+            (titleWidth, index) => (
+              <div key={index} className="mx-2 flex h-8 items-center gap-2 px-2">
+                <div className="h-3 w-3 shrink-0 rounded-full bg-muted" />
+                <div className={`h-3 rounded bg-muted ${titleWidth}`} />
+              </div>
+            )
+          )}
         </div>
       ))}
     </div>
@@ -107,6 +116,79 @@ export function NewSessionButton({ onClick }: SidebarActionButtonProps) {
   );
 }
 
+interface RailLinkProps {
+  href: string;
+  label: string;
+  icon: ComponentType<{ className?: string }>;
+  active: boolean;
+  onNavigate: () => void;
+}
+
+/** Icon-only destination with a tooltip; the accent tick marks the current area. */
+function RailLink({ href, label, icon: Icon, active, onNavigate }: RailLinkProps) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Link
+          href={href}
+          onClick={onNavigate}
+          aria-label={label}
+          aria-current={active ? "page" : undefined}
+          className={`relative flex h-9 w-9 items-center justify-center rounded-md transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+            active
+              ? "bg-muted text-foreground before:absolute before:-left-1.5 before:top-2 before:bottom-2 before:w-0.5 before:rounded-full before:bg-accent"
+              : "text-muted-foreground hover:bg-muted hover:text-foreground"
+          }`}
+        >
+          <Icon className="h-[18px] w-[18px]" />
+        </Link>
+      </TooltipTrigger>
+      <TooltipContent side="right">{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+function SummaryFilterButton({
+  label,
+  count,
+  dotClassName,
+  pressed,
+  onClick,
+}: {
+  label: string;
+  count: string;
+  dotClassName: string;
+  pressed: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      onClick={onClick}
+      title={pressed ? "Show all sessions" : `Show only: ${label}`}
+      className={`flex h-6 items-center gap-1.5 rounded px-1.5 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+        pressed
+          ? "bg-muted text-foreground"
+          : "text-muted-foreground hover:bg-muted hover:text-foreground"
+      }`}
+    >
+      <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClassName}`} />
+      <span className="font-medium tabular-nums text-foreground">{count}</span> <span>{label}</span>
+    </button>
+  );
+}
+
+function readCollapsedRepositories(): Set<string> {
+  try {
+    const stored = JSON.parse(localStorage.getItem(COLLAPSED_REPOSITORIES_STORAGE_KEY) ?? "[]");
+    return new Set(Array.isArray(stored) ? stored.filter((key) => typeof key === "string") : []);
+  } catch {
+    // Storage is optional; every group stays expanded when unavailable.
+    return new Set();
+  }
+}
+
 interface SessionSidebarProps {
   onNewSession?: () => void;
   onSearchSessions?: () => void;
@@ -115,7 +197,9 @@ interface SessionSidebarProps {
 }
 
 /**
- * Renders navigation and session groups, preserving each group's expanded state across visits.
+ * Icon rail for application areas beside a dense session list: a one-line
+ * status summary that doubles as a filter, then single-line rows grouped by
+ * repository. Collapsed repository groups persist across visits.
  */
 export function SessionSidebar({
   onNewSession,
@@ -133,23 +217,11 @@ export function SessionSidebar({
   const isMobile = useIsMobile();
 
   const currentSessionId = pathname?.startsWith("/session/") ? pathname.split("/")[2] : null;
-  const [expandedGroups, setExpandedGroups] = useState(DEFAULT_SESSION_GROUP_EXPANDED_STATE);
+  const [statusFilter, setStatusFilter] = useState<SidebarStatusFilter | null>(null);
+  const [collapsedRepositories, setCollapsedRepositories] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
-    try {
-      setExpandedGroups({
-        "needs-attention":
-          localStorage.getItem(`${SESSION_GROUP_EXPANDED_STORAGE_KEY_PREFIX}needs-attention`) !==
-          "false",
-        "in-progress":
-          localStorage.getItem(`${SESSION_GROUP_EXPANDED_STORAGE_KEY_PREFIX}in-progress`) !==
-          "false",
-        recent:
-          localStorage.getItem(`${SESSION_GROUP_EXPANDED_STORAGE_KEY_PREFIX}recent`) !== "false",
-      });
-    } catch {
-      // Storage is optional; all groups stay expanded when unavailable.
-    }
+    setCollapsedRepositories(readCollapsedRepositories());
   }, []);
 
   const {
@@ -191,287 +263,306 @@ export function SessionSidebar({
     [currentSessionId, handleSessionArchived, router]
   );
 
-  // Environment provenance for the cards, resolved once for the whole list.
+  // Environment provenance for row tooltips, resolved once for the whole list.
   // Names are looked up so a deleted environment (or one still loading)
-  // simply drops the chip instead of showing a raw id.
+  // simply drops out instead of showing a raw id.
   const { environments } = useEnvironments({ teamId: activeTeamId });
   const environmentNamesById = useMemo(
     () => new Map(environments.map((environment) => [environment.id, environment.name])),
     [environments]
   );
 
-  const hasSessionListError = sessionsError;
-  const emptyMessage =
-    sessionCreatorFilter === "mine" ? "No sessions started by you" : "No sessions yet";
+  const groups = useMemo(
+    () =>
+      groupSessionsByRepository(
+        filterSidebarSessions({ needsAttention, inProgress, finished }, statusFilter)
+      ),
+    [finished, inProgress, needsAttention, statusFilter]
+  );
+  const visibleCategories = CATEGORY_KEYS_BY_FILTER[statusFilter ?? "all"].map((key) => ({
+    key,
+    pagination: sectionPagination[key],
+  }));
+  const pagesToLoad = visibleCategories.filter(({ pagination }) => pagination.hasMore);
+  const loadingMore = visibleCategories.some(({ pagination }) => pagination.loadingMore);
+  const failedCategories = visibleCategories.filter(({ pagination }) => Boolean(pagination.error));
+  const hasAnySession = needsAttention.length + inProgress.length + finished.length > 0;
 
   const handleNavigationSelect = useCallback(() => {
     if (isMobile) {
       onSessionSelect?.();
     }
   }, [isMobile, onSessionSelect]);
-  const SettingsDestinationIcon = SETTINGS_DESTINATION.icon;
 
-  const renderSessionGroup = (
-    groupId: SessionGroupId,
-    title: string,
-    groupSessions: SessionItem[],
-    pagination: {
-      hasMore: boolean;
-      loadingMore: boolean;
-      loadMore: () => void;
-      error?: unknown;
-      retry: () => Promise<unknown>;
-    },
-    emphasize = false,
-    headerAction?: ReactNode
-  ) => {
-    if (groupSessions.length === 0 && !pagination.error) return null;
+  const toggleStatusFilter = (filter: SidebarStatusFilter) =>
+    setStatusFilter((current) => (current === filter ? null : filter));
 
-    const headingId = `session-group-${groupId}`;
-    const contentId = `${headingId}-content`;
-    const expanded = expandedGroups[groupId];
-
-    return (
-      <section aria-labelledby={headingId}>
-        <div className="group relative transition-colors hover:bg-muted">
-          <h2 id={headingId}>
-            <button
-              type="button"
-              aria-expanded={expanded}
-              aria-controls={contentId}
-              className={`flex min-h-10 w-full items-center gap-1.5 px-4 text-left text-xs font-medium uppercase tracking-wider transition-colors hover:text-foreground ${
-                emphasize ? "text-foreground" : "text-secondary-foreground"
-              } ${headerAction ? "pr-12" : ""}`}
-              onClick={() => {
-                const nextExpanded = !expanded;
-                setExpandedGroups((previous) => ({
-                  ...previous,
-                  [groupId]: nextExpanded,
-                }));
-                try {
-                  localStorage.setItem(
-                    `${SESSION_GROUP_EXPANDED_STORAGE_KEY_PREFIX}${groupId}`,
-                    String(nextExpanded)
-                  );
-                } catch {
-                  // Continue with the in-memory preference when storage is unavailable.
-                }
-              }}
-            >
-              <span aria-hidden="true">
-                {expanded ? (
-                  <ChevronDownIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                ) : (
-                  <ChevronRightIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                )}
-              </span>
-              {title}
-            </button>
-          </h2>
-          {headerAction && (
-            <div className="absolute inset-y-0 right-3 flex items-center">{headerAction}</div>
-          )}
-        </div>
-        <div id={contentId}>
-          {expanded && (
-            <>
-              {groupSessions.map((session) => (
-                <SessionWithChildren
-                  key={session.id}
-                  session={session}
-                  environmentName={
-                    session.environmentId
-                      ? environmentNamesById.get(session.environmentId)
-                      : undefined
-                  }
-                  childrenMap={childrenMap}
-                  hasUnreadDescendants={unreadDescendantRootIds.has(session.id)}
-                  currentSessionId={currentSessionId}
-                  isMobile={isMobile}
-                  onArchive={handleArchivedSession}
-                  onSessionSelect={onSessionSelect}
-                  onMarkLatestMessageRead={handleMarkLatestMessageRead}
-                  onMarkHierarchyRead={handleMarkHierarchyRead}
-                />
-              ))}
-              {Boolean(pagination.error) && (
-                <div className="mx-3 my-1 flex items-center justify-between gap-2 px-1 py-2 text-xs text-destructive">
-                  <span>Unable to load {title.toLowerCase()}</span>
-                  <Button variant="ghost" size="sm" onClick={() => void pagination.retry()}>
-                    Retry
-                  </Button>
-                </div>
-              )}
-              {pagination.hasMore && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="mx-3 my-1 w-[calc(100%-1.5rem)] text-xs text-muted-foreground"
-                  disabled={pagination.loadingMore}
-                  onClick={pagination.loadMore}
-                >
-                  {pagination.loadingMore ? "Loading..." : `Load more ${title.toLowerCase()}`}
-                </Button>
-              )}
-            </>
-          )}
-        </div>
-      </section>
-    );
+  const toggleRepository = (key: string) => {
+    setCollapsedRepositories((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      try {
+        localStorage.setItem(COLLAPSED_REPOSITORIES_STORAGE_KEY, JSON.stringify([...next]));
+      } catch {
+        // Continue with the in-memory preference when storage is unavailable.
+      }
+      return next;
+    });
   };
 
+  const isActivePath = (href: string) => pathname === href || pathname?.startsWith(`${href}/`);
+  const emptyMessage =
+    statusFilter === "attention"
+      ? "Nothing needs you right now"
+      : statusFilter === "running"
+        ? "Nothing is running"
+        : sessionCreatorFilter === "mine"
+          ? "No sessions started by you"
+          : "No sessions yet";
+
   return (
-    <aside className="w-72 h-dvh flex flex-col border-r border-border-muted bg-background">
-      {/* Header */}
-      <div className="border-b border-border-muted">
-        <div className="flex items-center justify-between px-4 py-3">
-          <div className="flex min-w-0 items-center gap-2">
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={onToggle}
-              title={`Toggle sidebar (${labels["toggle-sidebar"]})`}
-              aria-label={`Toggle sidebar (${labels["toggle-sidebar"]})`}
-            >
-              <SidebarIcon className="w-4 h-4" />
-            </Button>
-            <SearchSessionsButton onClick={onSearchSessions} />
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            {hasPermission("sessions.create") && <NewSessionButton onClick={onNewSession} />}
-            <Link
+    <aside
+      className={`flex h-dvh border-r border-border-muted bg-background ${
+        isMobile ? "w-full" : "w-80"
+      }`}
+    >
+      <TooltipProvider delayDuration={200}>
+        {/* Application areas */}
+        <nav
+          aria-label="Application"
+          className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border-muted py-2"
+        >
+          {PRIMARY_APP_DESTINATIONS.filter((destination) =>
+            hasPermission(destination.requiredPermission)
+          ).map(({ href, label, icon }) => (
+            <RailLink
+              key={href}
+              href={href === "/sessions" ? buildSessionsHref(teamQuery) : href}
+              label={label}
+              icon={icon}
+              active={isActivePath(href)}
+              onNavigate={handleNavigationSelect}
+            />
+          ))}
+          <div className="mt-auto flex flex-col items-center gap-1">
+            <RailLink
               href={SETTINGS_DESTINATION.href}
-              onClick={handleNavigationSelect}
-              className={`p-1.5 transition ${
-                pathname === SETTINGS_DESTINATION.href
-                  ? "text-foreground bg-muted"
-                  : "text-muted-foreground hover:text-foreground hover:bg-muted"
-              }`}
-              title={SETTINGS_DESTINATION.label}
-            >
-              <SettingsDestinationIcon className="w-4 h-4" />
-            </Link>
+              label={SETTINGS_DESTINATION.label}
+              icon={SETTINGS_DESTINATION.icon}
+              active={isActivePath(SETTINGS_DESTINATION.href)}
+              onNavigate={handleNavigationSelect}
+            />
+            <UserMenu user={authSession?.user} compact />
           </div>
+        </nav>
+      </TooltipProvider>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Header */}
+        <div className="flex h-12 shrink-0 items-center gap-1 px-2">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={onToggle}
+            title={`Toggle sidebar (${labels["toggle-sidebar"]})`}
+            aria-label={`Toggle sidebar (${labels["toggle-sidebar"]})`}
+          >
+            <SidebarIcon className="w-4 h-4" />
+          </Button>
+          <SearchSessionsButton onClick={onSearchSessions} />
+          {hasPermission("sessions.create") && (
+            <Button
+              size="xs"
+              onClick={onNewSession}
+              title={`New session (${labels["new-session"]})`}
+              aria-label={`New session (${labels["new-session"]})`}
+              className="ml-auto h-7 gap-1 rounded-md pl-2 pr-2.5"
+            >
+              <PlusIcon className="h-3.5 w-3.5" />
+              New
+            </Button>
+          )}
         </div>
-        <div className="px-4 pb-2 empty:hidden">
+        <div className="px-2 pb-1 empty:hidden">
           <TeamSwitcher onNavigate={handleNavigationSelect} />
         </div>
-      </div>
 
-      {/* Nav links */}
-      <div className="px-3 pt-2 pb-1 flex flex-col gap-0.5">
-        {PRIMARY_APP_DESTINATIONS.filter((destination) =>
-          hasPermission(destination.requiredPermission)
-        ).map(({ href, label, icon: Icon }) => (
-          <Link
-            key={href}
-            href={href === "/sessions" ? buildSessionsHref(teamQuery) : href}
-            onClick={handleNavigationSelect}
-            aria-current={
-              pathname === href || pathname?.startsWith(`${href}/`) ? "page" : undefined
-            }
-            className={`flex items-center gap-2 px-3 py-1.5 text-sm rounded-md transition ${
-              pathname === href || pathname?.startsWith(`${href}/`)
-                ? "text-foreground bg-muted"
-                : "text-muted-foreground hover:text-foreground hover:bg-muted"
-            }`}
-          >
-            <Icon className="w-4 h-4" />
-            {label}
-          </Link>
-        ))}
-      </div>
-
-      <div className="px-3 py-2">
-        <ToggleGroup
-          type="single"
-          value={sessionCreatorFilter ?? ""}
-          onValueChange={(value) => {
-            if (value === "all" || value === "mine") {
-              setSessionCreatorFilter(value);
-            }
-          }}
-          className="grid grid-cols-2 rounded-md border border-border-muted bg-muted p-0.5"
-          aria-label="Session owner filter"
+        {/* Status summary: each count filters the list to its category */}
+        <div
+          role="toolbar"
+          aria-label="Session filters"
+          className="group flex h-8 shrink-0 items-center gap-0.5 border-b border-border-muted px-2"
         >
-          <ToggleGroupItem
-            value="all"
-            className="h-7 rounded-sm text-xs data-[state=on]:bg-background data-[state=on]:text-foreground"
-          >
-            All
-          </ToggleGroupItem>
-          <ToggleGroupItem
-            value="mine"
-            className="h-7 rounded-sm text-xs data-[state=on]:bg-background data-[state=on]:text-foreground"
-          >
-            Mine
-          </ToggleGroupItem>
-        </ToggleGroup>
-      </div>
+          <SummaryFilterButton
+            label="Need you"
+            count={formatSidebarCount(
+              needsAttention.length,
+              sectionPagination.needsAttention.hasMore
+            )}
+            dotClassName="bg-accent"
+            pressed={statusFilter === "attention"}
+            onClick={() => toggleStatusFilter("attention")}
+          />
+          <SummaryFilterButton
+            label="Running"
+            count={formatSidebarCount(inProgress.length, sectionPagination.inProgress.hasMore)}
+            dotClassName="bg-info"
+            pressed={statusFilter === "running"}
+            onClick={() => toggleStatusFilter("running")}
+          />
+          <div className="ml-auto flex items-center gap-0.5">
+            {
+              // Rows can come from the stored selection before memberships confirm the
+              // scope this confirmation names.
+              needsAttention.length > 0 && !loadingTeams && (
+                <MarkAllReadButton
+                  count={sectionPagination.needsAttention.hasMore ? null : attentionUnreadCount}
+                  scopeLabel={attentionScopeLabel}
+                  onConfirm={handleMarkAllAttentionRead}
+                />
+              )
+            }
+            <button
+              type="button"
+              aria-pressed={sessionCreatorFilter === "mine"}
+              disabled={sessionCreatorFilter === null}
+              onClick={() =>
+                setSessionCreatorFilter(sessionCreatorFilter === "mine" ? "all" : "mine")
+              }
+              title={
+                sessionCreatorFilter === "mine"
+                  ? "Showing sessions you started; show everyone's"
+                  : "Show only sessions you started"
+              }
+              className={`flex h-6 items-center rounded px-2 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${
+                sessionCreatorFilter === "mine"
+                  ? "bg-accent-muted font-medium text-foreground"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground"
+              }`}
+            >
+              Mine
+            </button>
+          </div>
+        </div>
 
-      {/* Session List */}
-      <div className="flex-1 overflow-y-auto">
-        {loading ? (
-          <SessionListSkeleton />
-        ) : (
-          <>
-            {needsAttention.length === 0 && inProgress.length === 0 && finished.length === 0 ? (
-              hasSessionListError ? (
+        {/* Session list */}
+        <div className="flex-1 overflow-y-auto pb-3">
+          {loading ? (
+            <SessionListSkeleton />
+          ) : (
+            <>
+              {!hasAnySession && sessionsError ? (
                 <div className="flex items-center justify-between gap-2 px-4 py-8 text-sm text-destructive">
                   <span>Unable to load sessions</span>
                   <Button variant="ghost" size="sm" onClick={() => void refreshSnapshot()}>
                     Retry
                   </Button>
                 </div>
-              ) : (
+              ) : groups.length === 0 ? (
                 <div className="px-4 py-8 text-center text-sm text-muted-foreground">
                   {emptyMessage}
                 </div>
-              )
-            ) : (
-              <>
-                {renderSessionGroup(
-                  "needs-attention",
-                  "Needs attention",
-                  needsAttention,
-                  sectionPagination.needsAttention,
-                  true,
-                  // Rows can come from the stored selection before memberships confirm the
-                  // scope this confirmation names.
-                  needsAttention.length > 0 && !loadingTeams && (
-                    <MarkAllReadButton
-                      count={sectionPagination.needsAttention.hasMore ? null : attentionUnreadCount}
-                      scopeLabel={attentionScopeLabel}
-                      onConfirm={handleMarkAllAttentionRead}
-                    />
-                  )
-                )}
-                {renderSessionGroup(
-                  "in-progress",
-                  "In progress",
-                  inProgress,
-                  sectionPagination.inProgress
-                )}
-                {renderSessionGroup("recent", "Recent", finished, sectionPagination.finished)}
-              </>
-            )}
+              ) : (
+                groups.map((group) => {
+                  const collapsed = collapsedRepositories.has(group.key);
+                  const headingId = `session-repository-${group.key || "none"}`;
+                  const contentId = `${headingId}-content`;
+                  return (
+                    <section key={group.key} aria-labelledby={headingId} className="pt-2">
+                      <h2 id={headingId}>
+                        <button
+                          type="button"
+                          aria-expanded={!collapsed}
+                          aria-controls={contentId}
+                          title={group.fullName ?? undefined}
+                          onClick={() => toggleRepository(group.key)}
+                          className="flex h-7 w-full items-center gap-1.5 px-3 text-left text-xs text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        >
+                          <span aria-hidden="true" className="shrink-0">
+                            {collapsed ? (
+                              <ChevronRightIcon className="h-3.5 w-3.5" />
+                            ) : (
+                              <FolderIcon className="h-3.5 w-3.5" />
+                            )}
+                          </span>
+                          <span className="max-w-[75%] truncate font-medium">{group.label}</span>
+                          {collapsed && (
+                            <span className="shrink-0 tabular-nums text-secondary-foreground">
+                              {group.sessions.length}
+                            </span>
+                          )}
+                          <span aria-hidden="true" className="ml-1 h-px min-w-4 flex-1 bg-border" />
+                        </button>
+                      </h2>
+                      <div id={contentId}>
+                        {!collapsed &&
+                          group.sessions.map((session) => (
+                            <SessionWithChildren
+                              key={session.id}
+                              session={session}
+                              environmentName={
+                                session.environmentId
+                                  ? environmentNamesById.get(session.environmentId)
+                                  : undefined
+                              }
+                              defaultBranch={group.defaultBranch}
+                              childrenMap={childrenMap}
+                              hasUnreadDescendants={unreadDescendantRootIds.has(session.id)}
+                              currentSessionId={currentSessionId}
+                              isMobile={isMobile}
+                              onArchive={handleArchivedSession}
+                              onSessionSelect={onSessionSelect}
+                              onMarkLatestMessageRead={handleMarkLatestMessageRead}
+                              onMarkHierarchyRead={handleMarkHierarchyRead}
+                            />
+                          ))}
+                      </div>
+                    </section>
+                  );
+                })
+              )}
 
-            {hasPermission("sessions.read") && (
-              <Link
-                href={buildSessionsHref({ ...teamQuery, lifecycle: "archived" })}
-                onClick={handleNavigationSelect}
-                className="mt-2 flex items-center gap-1 px-4 py-2 text-xs font-medium uppercase tracking-wider text-secondary-foreground transition hover:bg-muted hover:text-foreground"
-              >
-                <ChevronRightIcon className="h-3.5 w-3.5" />
-                Archived
-              </Link>
-            )}
-          </>
-        )}
-      </div>
+              {hasAnySession &&
+                failedCategories.map(({ key, pagination }) => (
+                  <div
+                    key={key}
+                    className="mx-3 mt-2 flex items-center justify-between gap-2 px-1 text-xs text-destructive"
+                  >
+                    <span>Unable to load {CATEGORY_ERROR_LABELS[key]}</span>
+                    <Button variant="ghost" size="xs" onClick={() => void pagination.retry()}>
+                      Retry
+                    </Button>
+                  </div>
+                ))}
 
-      <div className="border-t border-border-muted p-2">
-        <UserMenu user={authSession?.user} />
+              {pagesToLoad.length > 0 && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="mx-2 mt-2 w-[calc(100%-1rem)] justify-start text-muted-foreground"
+                  disabled={loadingMore}
+                  onClick={() => {
+                    for (const { pagination } of pagesToLoad) pagination.loadMore();
+                  }}
+                >
+                  {loadingMore ? "Loading..." : "Load more sessions"}
+                </Button>
+              )}
+
+              {hasPermission("sessions.read") && (
+                <Link
+                  href={buildSessionsHref({ ...teamQuery, lifecycle: "archived" })}
+                  onClick={handleNavigationSelect}
+                  className="mx-2 mt-3 flex h-7 items-center gap-2 rounded-md px-2 text-xs text-secondary-foreground transition hover:bg-muted hover:text-foreground"
+                >
+                  <ArchiveIcon className="h-3.5 w-3.5" />
+                  Archived sessions
+                </Link>
+              )}
+            </>
+          )}
+        </div>
       </div>
     </aside>
   );

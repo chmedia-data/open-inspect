@@ -189,11 +189,11 @@ export function SidebarLayout({ children }: SidebarLayoutProps) {
             data-testid="mobile-sidebar-drawer"
             className={
               isMobile
-                ? `fixed inset-y-0 left-0 z-40 w-72 ease-in-out ${
+                ? `fixed inset-y-0 left-0 z-40 w-80 max-w-[85vw] ease-in-out ${
                     sidebarPull.isDragging ? "" : "transition-transform duration-200"
                   } ${sidebar.isOpen ? "translate-x-0" : "-translate-x-full"}`
                 : `transition-all duration-200 ease-in-out ${
-                    sidebar.isOpen ? "w-72" : "w-0"
+                    sidebar.isOpen ? "w-80" : "w-0"
                   } flex-shrink-0 overflow-hidden`
             }
             style={

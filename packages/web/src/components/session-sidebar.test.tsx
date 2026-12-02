@@ -99,7 +99,15 @@ beforeEach(() => {
   const attention = session("attention", "Needs review");
   const running = session("running", "Implementing inbox");
   const child = session("child", "Checking tests", running.id);
-  const recent = { ...session("recent", "Finished work"), status: "completed" as const };
+  const recent = {
+    ...session("recent", "Finished work"),
+    repoOwner: "chmedia-data",
+    repoName: "chm-dbt",
+    baseBranch: "master",
+    status: "completed" as const,
+    // Older than the open-inspect rows, so its group sorts second.
+    updatedAt: 1,
+  };
   mockHook.mockReturnValue({
     needsAttention: [attention],
     // One root row whose hierarchy holds two unread sessions.
@@ -131,15 +139,25 @@ afterEach(() => {
 });
 
 describe("SessionSidebar", () => {
-  it("renders the shared application destinations", () => {
+  it("renders the shared application destinations in the rail", () => {
     render(<SessionSidebar />);
 
-    expect(screen.getByTitle("Settings")).toHaveAttribute("href", "/settings");
-    expect(screen.getByRole("link", { name: "Automations" })).toHaveAttribute(
+    const rail = screen.getByRole("navigation", { name: "Application" });
+    expect(within(rail).getByRole("link", { name: "Settings" })).toHaveAttribute(
+      "href",
+      "/settings"
+    );
+    expect(within(rail).getByRole("link", { name: "Automations" })).toHaveAttribute(
       "href",
       "/automations"
     );
-    expect(screen.getByRole("link", { name: "Analytics" })).toHaveAttribute("href", "/analytics");
+    expect(within(rail).getByRole("link", { name: "Analytics" })).toHaveAttribute(
+      "href",
+      "/analytics"
+    );
+    expect(
+      within(rail).getByRole("button", { name: "Signed in as Test User" })
+    ).toBeInTheDocument();
   });
 
   it("hides application destinations without their canonical read permission", () => {
@@ -152,101 +170,177 @@ describe("SessionSidebar", () => {
     expect(screen.queryByRole("button", { name: /New session/ })).not.toBeInTheDocument();
   });
 
-  it("renders server-classified sections and nested descendants", () => {
+  it("groups sessions by repository with nested descendants", () => {
     render(<SessionSidebar />);
 
-    expect(screen.getByRole("heading", { name: "Needs attention" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "In progress" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Recent" })).toBeInTheDocument();
-    expect(screen.getByText("Checking tests")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Signed in as Test User" })).toBeInTheDocument();
+    const inspect = screen.getByRole("region", { name: "open-inspect" });
+    expect(within(inspect).getByText("Needs review")).toBeInTheDocument();
+    expect(within(inspect).getByText("Implementing inbox")).toBeInTheDocument();
+    expect(within(inspect).getByText("Checking tests")).toBeInTheDocument();
+    const dbt = screen.getByRole("region", { name: "chm-dbt" });
+    expect(within(dbt).getByText("Finished work")).toBeInTheDocument();
+    // Rows no longer repeat the repository their group names.
+    expect(screen.queryByText(/open-inspect\/open-inspect/)).not.toBeInTheDocument();
   });
 
-  it("shows a skeleton list instead of sections while sessions load", () => {
+  it("names a branch only when it differs from the group's default", () => {
+    const value = mockHook();
+    const onBranch = {
+      ...value.finished[0],
+      id: "branch",
+      title: "Branch work",
+      baseBranch: "data-1-fix",
+    };
+    mockHook.mockReturnValue({
+      ...value,
+      finished: [...value.finished, { ...value.finished[0], id: "other" }, onBranch],
+    });
+    render(<SessionSidebar />);
+
+    const dbt = screen.getByRole("region", { name: "chm-dbt" });
+    expect(within(dbt).getByText("data-1-fix")).toBeInTheDocument();
+    expect(within(dbt).queryByText("master")).not.toBeInTheDocument();
+  });
+
+  it("shows a status glyph on every row", () => {
+    render(<SessionSidebar />);
+
+    expect(screen.getByRole("link", { name: /Running Implementing inbox/ })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Completed Finished work/ })).toBeInTheDocument();
+  });
+
+  it("shows a skeleton list instead of groups while sessions load", () => {
     mockHook.mockReturnValue({ ...mockHook(), loading: true });
 
     render(<SessionSidebar />);
 
     const skeleton = screen.getByRole("status", { name: "Loading sessions" });
     expect(skeleton).toHaveClass("animate-pulse", "motion-reduce:animate-none");
-    expect(screen.queryByRole("heading", { name: "Needs attention" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "open-inspect" })).not.toBeInTheDocument();
     expect(screen.queryByText("Needs review")).not.toBeInTheDocument();
   });
 
-  it("toggles groups independently with accessible controls and matching chevrons", () => {
+  it("filters to one category from the status summary and back", () => {
     render(<SessionSidebar />);
 
-    const attentionToggle = screen.getByRole("button", { name: "Needs attention" });
-    const progressToggle = screen.getByRole("button", { name: "In progress" });
-    const recentToggle = screen.getByRole("button", { name: "Recent" });
+    const needYou = screen.getByRole("button", { name: "1 Need you" });
+    const running = screen.getByRole("button", { name: "1 Running" });
+    expect(needYou).toHaveAttribute("aria-pressed", "false");
 
-    expect(attentionToggle).toHaveAttribute("aria-expanded", "true");
-    expect(attentionToggle).toHaveAttribute(
-      "aria-controls",
-      "session-group-needs-attention-content"
-    );
-    expect(attentionToggle.querySelector('path[d="M19 9l-7 7-7-7"]')).toBeInTheDocument();
-    expect(attentionToggle.querySelector("[aria-hidden='true']")).toBeInTheDocument();
+    fireEvent.click(needYou);
+    expect(needYou).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("Needs review")).toBeInTheDocument();
+    expect(screen.queryByText("Implementing inbox")).not.toBeInTheDocument();
+    expect(screen.queryByText("Finished work")).not.toBeInTheDocument();
 
-    fireEvent.click(attentionToggle);
-
-    expect(attentionToggle).toHaveAttribute("aria-expanded", "false");
-    expect(attentionToggle.querySelector('path[d="M9 5l7 7-7 7"]')).toBeInTheDocument();
+    fireEvent.click(running);
+    expect(needYou).toHaveAttribute("aria-pressed", "false");
+    expect(running).toHaveAttribute("aria-pressed", "true");
     expect(screen.queryByText("Needs review")).not.toBeInTheDocument();
     expect(screen.getByText("Implementing inbox")).toBeInTheDocument();
-    expect(recentToggle).toHaveAttribute("aria-expanded", "true");
-    expect(localStorage.getItem("open-inspect-session-sidebar-expanded:needs-attention")).toBe(
-      "false"
-    );
-    expect(localStorage.getItem("open-inspect-session-sidebar-expanded:in-progress")).toBeNull();
-    expect(localStorage.getItem("open-inspect-session-sidebar-expanded:recent")).toBeNull();
 
-    fireEvent.click(progressToggle);
-
-    expect(attentionToggle).toHaveAttribute("aria-expanded", "false");
-    expect(progressToggle).toHaveAttribute("aria-expanded", "false");
-    expect(recentToggle).toHaveAttribute("aria-expanded", "true");
-    expect(screen.queryByText("Implementing inbox")).not.toBeInTheDocument();
+    fireEvent.click(running);
+    expect(screen.getByText("Needs review")).toBeInTheDocument();
     expect(screen.getByText("Finished work")).toBeInTheDocument();
-    expect(localStorage.getItem("open-inspect-session-sidebar-expanded:in-progress")).toBe("false");
-    expect(localStorage.getItem("open-inspect-session-sidebar-expanded:recent")).toBeNull();
   });
 
-  it("restores collapsed groups after remounting", async () => {
+  it("says when a status filter leaves nothing to show", () => {
+    mockHook.mockReturnValue({ ...mockHook(), inProgress: [], childrenMap: new Map() });
+    render(<SessionSidebar />);
+
+    fireEvent.click(screen.getByRole("button", { name: "0 Running" }));
+    expect(screen.getByText("Nothing is running")).toBeInTheDocument();
+  });
+
+  it("marks counts that unloaded pages could raise", () => {
+    const value = mockHook();
+    mockHook.mockReturnValue({
+      ...value,
+      sectionPagination: {
+        ...value.sectionPagination,
+        inProgress: { ...noPagination, hasMore: true },
+      },
+    });
+    render(<SessionSidebar />);
+
+    expect(screen.getByRole("button", { name: "1+ Running" })).toBeInTheDocument();
+  });
+
+  it("toggles the Mine filter", () => {
+    const { setSessionCreatorFilter } = mockHook();
+    const { unmount } = render(<SessionSidebar />);
+
+    const mine = screen.getByRole("button", { name: "Mine" });
+    expect(mine).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(mine);
+    expect(setSessionCreatorFilter).toHaveBeenCalledWith("mine");
+    unmount();
+
+    mockHook.mockReturnValue({ ...mockHook(), sessionCreatorFilter: "mine" });
+    render(<SessionSidebar />);
+    const pressed = screen.getByRole("button", { name: "Mine" });
+    expect(pressed).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(pressed);
+    expect(setSessionCreatorFilter).toHaveBeenLastCalledWith("all");
+  });
+
+  it("collapses a repository group and restores it after remounting", async () => {
     const view = render(<SessionSidebar />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Recent" }));
-    await waitFor(() =>
-      expect(localStorage.getItem("open-inspect-session-sidebar-expanded:recent")).toBe("false")
+    const toggle = screen.getByRole("button", { name: "open-inspect" });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveAttribute(
+      "aria-controls",
+      "session-repository-open-inspect/open-inspect-content"
     );
+
+    fireEvent.click(toggle);
+
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Needs review")).not.toBeInTheDocument();
+    expect(screen.getByText("Finished work")).toBeInTheDocument();
+    expect(
+      JSON.parse(localStorage.getItem("open-inspect-session-sidebar-collapsed-repositories")!)
+    ).toEqual(["open-inspect/open-inspect"]);
 
     view.unmount();
     render(<SessionSidebar />);
 
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Recent" })).toHaveAttribute(
+      expect(screen.getByRole("button", { name: /^open-inspect/ })).toHaveAttribute(
         "aria-expanded",
         "false"
       )
     );
-    expect(screen.queryByText("Finished work")).not.toBeInTheDocument();
-    expect(screen.getByText("Needs review")).toBeInTheDocument();
+    expect(screen.queryByText("Needs review")).not.toBeInTheDocument();
+    expect(screen.getByText("Finished work")).toBeInTheDocument();
   });
 
-  it("loads more only in the requested section", () => {
+  it("loads the next page of every visible category that has one", () => {
     const value = mockHook();
     const loadMoreRunning = vi.fn();
+    const loadMoreRecent = vi.fn();
     mockHook.mockReturnValue({
       ...value,
       sectionPagination: {
         ...value.sectionPagination,
-        inProgress: { hasMore: true, loadingMore: false, loadMore: loadMoreRunning },
+        inProgress: { ...noPagination, hasMore: true, loadMore: loadMoreRunning },
+        finished: { ...noPagination, hasMore: true, loadMore: loadMoreRecent },
       },
     });
     render(<SessionSidebar />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Load more in progress" }));
+    fireEvent.click(screen.getByRole("button", { name: "Load more sessions" }));
     expect(loadMoreRunning).toHaveBeenCalledOnce();
+    expect(loadMoreRecent).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole("button", { name: /Running/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Load more sessions" }));
+    expect(loadMoreRunning).toHaveBeenCalledTimes(2);
+    expect(loadMoreRecent).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole("button", { name: /Need you/ }));
+    expect(screen.queryByRole("button", { name: "Load more sessions" })).not.toBeInTheDocument();
   });
 
   it("routes the archived shortcut to the archived Sessions view", () => {
@@ -285,10 +379,10 @@ describe("SessionSidebar", () => {
     });
     render(<SessionSidebar />);
 
-    expect(screen.getByText("Unable to load needs attention")).toBeInTheDocument();
+    expect(screen.getByText("Unable to load sessions that need you")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(retry).toHaveBeenCalledOnce();
-    expect(screen.getByRole("heading", { name: "In progress" })).toBeInTheDocument();
+    expect(screen.getByText("Implementing inbox")).toBeInTheDocument();
   });
 
   it("confirms before marking every attention session read", async () => {
