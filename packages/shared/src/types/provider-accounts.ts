@@ -255,6 +255,17 @@ export function providerAccountOwnerOnlyMessage(
   return `This session runs on ${owner} ${subscription} account. Only they can prompt it. Start your own session.`;
 }
 
+/**
+ * Why someone other than the account's owner cannot open the sandbox of a session that runs on
+ * it. The sandbox holds the session's credentials, so its terminal and editor are the owner's.
+ */
+export function providerAccountSandboxOwnerOnlyMessage(
+  account: Pick<SessionSubscriptionAccount, "provider">
+): string {
+  const subscription = SUBSCRIPTION_PROVIDER_DISPLAY_METADATA[account.provider].subscriptionName;
+  return `This session runs on a personal ${subscription} account. Only its owner can open the sandbox terminal and editor.`;
+}
+
 export const legacyProviderKeyLocationSchema = z.discriminatedUnion("scope", [
   z.strictObject({ scope: z.literal("global"), key: z.string() }),
   z.strictObject({

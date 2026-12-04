@@ -185,6 +185,15 @@ The rule applies to every way a prompt reaches an existing session:
 
 Sessions where every provider runs on its API key stay collaborative. The control plane also refuses to hand a session's account credential to its sandbox unless the session's creator owns the account.
 
+## Who can open the sandbox
+
+The sandbox of a session on a connected account opens only to the account's owner. Its terminal and editor run with the session's credentials, so anyone with a shell there could take the owner's subscription. Everyone else, administrators and the workspace owner included, can still read the session, but cannot get the terminal, code-server, desktop, tunnel URLs, or the sandbox dashboard link:
+
+- `GET /sessions/<id>/sandbox-access` and `GET /sessions/<id>/tunnel-urls` answer `403` with the reason code `provider_account_owner_only` and the message `This session runs on a personal <subscription> account. Only its owner can open the sandbox terminal and editor.`
+- The session snapshot, over HTTP and on the WebSocket, reports `canSandbox: false` for them, leaves out the sandbox URLs, and carries the same message as `sandboxRestriction`. The web app's Tools panel shows it in place of the sandbox controls.
+
+Sessions where every provider runs on its API key keep the ordinary sandbox rules.
+
 ## Select authentication per automation
 
 Automations run on API keys unless you pin an account. The automation editor's Provider authentication section has a control for every subscription provider:
@@ -198,7 +207,7 @@ Pins are retained when the configured model changes and apply only to future ses
 A pin acts as its owner, the same way a personal MCP server does, so a pinned automation is locked to its owner:
 
 - Only the owner, signed in as themselves, can pin an account. An administrator editing someone else's automation cannot pin any account to it, their own included; the request fails with `provider_account_owner_only`.
-- While an account is pinned, only the owner can edit the automation. Anyone else, administrators included, gets `automation_owner_locked`, but can still pause, resume, or delete it.
+- While an account is pinned, only the owner can edit or resume the automation. Anyone else, administrators included, gets `automation_owner_locked`, but can still pause or delete it. Resuming restarts scheduled runs on the owner's subscription, so it is refused with `This automation runs on its owner's <subscription> account, so only its owner can resume it.` and the web app shows Resume disabled with that reason.
 - The executor cannot change while an account is pinned. The owner switches the provider to API key first.
 - Only the owner can trigger a pinned automation manually. A manual run executes as whoever triggers it, and the automation runs on its owner's subscription, so anyone else, administrators included, is refused with `automation_owner_locked` and the message `This automation runs on its owner's <subscription> account, so only its owner can trigger it manually.` This covers the web app's Trigger Now control, which is shown disabled with that reason, `oi automations trigger`, and the MCP server's `trigger_automation`.
 - Scheduled runs, one-shot runs, launch retries, and runs started by a Slack, Linear, GitHub, Sentry, or webhook event execute as the owner, so they keep running on the pinned account whoever sent the event. A Slack reply from anyone but the owner cannot steer the run's session, as described in [Who can prompt a session](#who-can-prompt-a-session).

@@ -30,7 +30,9 @@ export type AccessDenialReason =
   | "private"
   | "missing_permission"
   | "not_owner_or_lead"
-  | "not_collaborator";
+  | "not_collaborator"
+  /** The session runs on a subscription account the viewer does not own. */
+  | "provider_account_owner_only";
 export type AuditObligation = "session.private_break_glass";
 export type AccessDecision =
   { allowed: true; audit?: AuditObligation } | { allowed: false; reason: AccessDenialReason };

@@ -16,6 +16,7 @@ import type { RequestContext } from "../http/request-context";
 import type { Env } from "../types";
 import { auditPrivateSessionBreakGlass } from "./request-audit";
 import { slackPostGate } from "./slack-post-gate";
+import { sessionSandboxAccessRefusal } from "../model-provider-accounts/session-account-ownership";
 import {
   legacyPermissionForAction,
   parseTeamsEnforcementMode,
@@ -73,10 +74,16 @@ export function effectiveSessionCapabilities(
 
 export type SessionAdmissionOutcome =
   | { kind: "not_found" }
-  | { kind: "action_denied"; reason: AccessDenialReason }
+  | { kind: "action_denied"; reason: AccessDenialReason; message?: string }
   | { kind: "allowed"; legacyPermission: PermissionId | null };
 
-/** Resolve one D1 session; a null slot is used by body-ID batches, not item routes. */
+/**
+ * Resolve one D1 session; a null slot is used by body-ID batches, not item routes.
+ *
+ * Sandbox access on a session bound to a subscription account is also limited to the account's
+ * owner, in every enforcement mode and for admins too: the sandbox's terminal can read the
+ * session's credentials.
+ */
 export async function evaluateSessionAdmission(
   ctx: RequestContext,
   env: Env,
@@ -84,6 +91,29 @@ export async function evaluateSessionAdmission(
   action: SessionAction,
   slot: "session" | "child" | null = "session",
   enforceAlways = false
+): Promise<SessionAdmissionOutcome> {
+  const outcome = await evaluateSessionAccessAdmission(
+    ctx,
+    env,
+    sessionId,
+    action,
+    slot,
+    enforceAlways
+  );
+  if (outcome.kind !== "allowed" || action !== "sandbox" || !ctx.authorization) return outcome;
+  const refusal = await sessionSandboxAccessRefusal(ctx.db, sessionId, ctx.authorization.userId);
+  return refusal
+    ? { kind: "action_denied", reason: "provider_account_owner_only", message: refusal }
+    : outcome;
+}
+
+async function evaluateSessionAccessAdmission(
+  ctx: RequestContext,
+  env: Env,
+  sessionId: string,
+  action: SessionAction,
+  slot: "session" | "child" | null,
+  enforceAlways: boolean
 ): Promise<SessionAdmissionOutcome> {
   const mode = enforceAlways ? "on" : teamsEnforcementMode(ctx, env);
   const row = await new SessionIndexStore(ctx.db).get(sessionId);

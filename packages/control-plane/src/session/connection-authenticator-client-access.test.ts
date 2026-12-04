@@ -45,7 +45,12 @@ describe("client session access", () => {
     permissions: permissionsForBuiltInRole("owner"),
   };
 
-  function accessHarness(mode: "off" | "shadow" | "on", viewer: UserViewer, row: SessionAccessRow) {
+  function accessHarness(
+    mode: "off" | "shadow" | "on",
+    viewer: UserViewer,
+    row: SessionAccessRow,
+    overrides: Partial<SessionConnectionAuthenticatorDeps> = {}
+  ) {
     const authorization = {
       userId: viewer.userId,
       role: { key: viewer.roleKey },
@@ -126,6 +131,7 @@ describe("client session access", () => {
       auditPrivateBreakGlass,
       auditShadowDenied,
       log,
+      ...overrides,
     } as unknown as SessionConnectionAuthenticatorDeps;
     return {
       authenticator: new SessionConnectionAuthenticator(deps),
@@ -450,6 +456,67 @@ describe("client session access", () => {
     row.id = "other-session";
     await authenticator.authorizeClientCommand(first, member.userId, "read");
     expect(auditShadowDenied).toHaveBeenCalledTimes(3);
+  });
+
+  describe("on a session bound to a subscription account", () => {
+    const viewer: UserViewer = {
+      ...member,
+      memberships: new Map([["team-b", "member"]]),
+    };
+    const sandboxFields = [
+      "codeServerUrl",
+      "sandboxDashboardUrl",
+      "vncUrl",
+      "ttydUrl",
+      "tunnelUrls",
+    ] as const;
+    const subscribedSession = (send: ReturnType<typeof accessHarness>["send"]) =>
+      send.mock.calls.find(([, message]) => message.type === "subscribed")?.[1].session;
+
+    it("withholds the sandbox from a viewer who does not own the account and says why", async () => {
+      const reason = "Only its owner can open the sandbox terminal and editor.";
+      const getSandboxAccessRefusal = vi.fn(async () => reason);
+      const { authenticator, send } = accessHarness("on", viewer, teamRow, {
+        getSandboxAccessRefusal,
+      });
+
+      await authenticator.handleSubscribe({} as WebSocket, { token: "token", clientId: "c" });
+
+      expect(getSandboxAccessRefusal).toHaveBeenCalledWith(viewer.userId);
+      const session = subscribedSession(send);
+      expect(session).toHaveProperty("capabilities.canSandbox", false);
+      expect(session).toHaveProperty("capabilities.canRead", true);
+      expect(session).toHaveProperty("sandboxRestriction", reason);
+      for (const field of sandboxFields) expect(session).not.toHaveProperty(field);
+    });
+
+    it("keeps the sandbox for the account's owner", async () => {
+      const { authenticator, send } = accessHarness("on", viewer, teamRow, {
+        getSandboxAccessRefusal: vi.fn(async () => null),
+      });
+
+      await authenticator.handleSubscribe({} as WebSocket, { token: "token", clientId: "c" });
+
+      const session = subscribedSession(send);
+      expect(session).toHaveProperty("capabilities.canSandbox", true);
+      expect(session).toHaveProperty("sandboxRestriction", null);
+      expect(session).toHaveProperty("codeServerUrl", "https://code.example.test");
+    });
+
+    it("fails closed when the ownership lookup fails", async () => {
+      const { authenticator, send } = accessHarness("on", viewer, teamRow, {
+        getSandboxAccessRefusal: vi.fn(async () => {
+          throw new Error("D1 unavailable");
+        }),
+      });
+
+      await authenticator.handleSubscribe({} as WebSocket, { token: "token", clientId: "c" });
+
+      const session = subscribedSession(send);
+      expect(session).toHaveProperty("capabilities.canSandbox", false);
+      expect(session).toHaveProperty("sandboxRestriction", expect.any(String));
+      for (const field of sandboxFields) expect(session).not.toHaveProperty(field);
+    });
   });
 
   it("retains a read-only socket when only collaboration is denied", async () => {

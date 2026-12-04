@@ -30,6 +30,7 @@ import {
 } from "@open-inspect/shared/types/provider-accounts";
 import { ModelProviderAccountStore } from "../db/model-provider-accounts";
 import { canUseProviderAccount } from "../model-provider-accounts/account-access";
+import { sessionSandboxAccessRefusal } from "../model-provider-accounts/session-account-ownership";
 import type { SqlDatabase } from "../db/sql-database";
 import type { Logger } from "../logger";
 import { resolvePublicSessionId } from "./public-session-id";
@@ -132,6 +133,17 @@ export class UserEnvResolver {
     );
     const foreign = foreignSubscriptionAccount(accounts, authorUserId);
     return foreign ? providerAccountOwnerOnlyMessage(foreign) : null;
+  }
+
+  /** Why this canonical user may not open the session's sandbox, or null when they may. */
+  async getSandboxAccessRefusal(userId: string): Promise<string | null> {
+    const session = this.sessionCoreRepository.getSession();
+    if (!session) return null;
+    return sessionSandboxAccessRefusal(
+      this.db,
+      resolvePublicSessionId(session, this.durableObjectId),
+      userId
+    );
   }
 
   /**

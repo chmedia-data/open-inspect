@@ -910,6 +910,7 @@ export function createSessionRuntime(platform: SessionPlatform, env: Env): Sessi
     schedulePullRequestRefresh,
     scmProviderName,
     getPromptAuthorRefusal: (userId) => userEnvResolver.getPromptAuthorRefusal(userId),
+    getSandboxAccessRefusal: (userId) => userEnvResolver.getSandboxAccessRefusal(userId),
     resolveSessionViewer: async (userId, options) => {
       try {
         const mode = parseTeamsEnforcementMode(env.TEAMS_ENFORCEMENT);

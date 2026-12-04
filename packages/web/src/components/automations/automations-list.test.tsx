@@ -741,3 +741,59 @@ describe("AutomationsList trigger on a pinned automation", () => {
     expect(onTrigger).toHaveBeenCalledWith("auto-1");
   });
 });
+
+describe("AutomationsList resume of a pinned automation", () => {
+  const OWNER_ID = "22222222222222222222222222222222";
+  const REASON =
+    "This automation runs on its owner's Claude account, so only its owner can resume it.";
+  const pausedPinned = () =>
+    makeAutomation({
+      userId: OWNER_ID,
+      enabled: false,
+      providerSelections: { anthropic: { mode: "provider_account", accountId: "a".repeat(32) } },
+    });
+
+  function renderAs(viewerUserId: string, onResume = vi.fn()) {
+    render(
+      <AutomationsList
+        canCreate
+        automations={[pausedPinned()]}
+        emptyState={{ kind: "no-automations" }}
+        onPause={noop}
+        onResume={onResume}
+        onTrigger={noop}
+        onDelete={noop}
+        viewerUserId={viewerUserId}
+      />
+    );
+    return onResume;
+  }
+
+  it("disables Resume for anyone but the owner, with the reason", async () => {
+    const onResume = renderAs(CURRENT_USER_ID);
+
+    const resume = screen.getByRole("button", { name: "Resume" });
+    expect(resume).toBeDisabled();
+    expect(resume).toHaveAccessibleDescription(REASON);
+    expect(resume.parentElement).toHaveAttribute("title", REASON);
+    expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Actions for Nightly review" }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    expect(await screen.findByRole("menuitem", { name: "Resume" })).toHaveAttribute(
+      "data-disabled"
+    );
+    expect(onResume).not.toHaveBeenCalled();
+  });
+
+  it("keeps Resume enabled for the owner", () => {
+    const onResume = renderAs(OWNER_ID);
+
+    const resume = screen.getByRole("button", { name: "Resume" });
+    expect(resume).toBeEnabled();
+    fireEvent.click(resume);
+    expect(onResume).toHaveBeenCalledWith("auto-1");
+  });
+});

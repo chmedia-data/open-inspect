@@ -249,6 +249,54 @@ describe("personal provider account resolution", () => {
     ).rejects.toMatchObject({ status: 409 });
   });
 
+  it("runs an unattended session on the API key when the default needs reconnecting and unattended runs use the API key", async () => {
+    const deps = stores({
+      defaults: { [OWNER]: [providerDefault("openai", OPENAI_ACCOUNT_ID, "api_key")] },
+      accounts: [account(OPENAI_ACCOUNT_ID, "openai", { status: "reconnect_required" })],
+    });
+    const [openai] = await resolveProviderAccountSelections(
+      { harness: "opencode", unattended: true, userId: OWNER },
+      deps
+    );
+    expect(openai).toEqual({
+      provider: "openai",
+      authMode: "api_key",
+      selectionSource: "unattended_policy",
+    });
+    expect(deps.accounts.getById).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the API key on a harness that cannot use the default, without validating it", async () => {
+    // OpenCode runs Anthropic on API keys only, so a stale Claude default must not fail it.
+    const deps = stores({
+      defaults: { [OWNER]: [providerDefault("anthropic", ANTHROPIC_ACCOUNT_ID)] },
+      accounts: [account(ANTHROPIC_ACCOUNT_ID, "anthropic", { status: "reconnect_required" })],
+    });
+    const [, , anthropic] = await resolveProviderAccountSelections(
+      { harness: "opencode", unattended: false, userId: OWNER },
+      deps
+    );
+    expect(anthropic).toEqual({
+      provider: "anthropic",
+      authMode: "api_key",
+      selectionSource: "harness_fallback",
+    });
+    expect(deps.accounts.getById).not.toHaveBeenCalled();
+  });
+
+  it("still reports a reconnect_required default on an interactive session", async () => {
+    // The unattended API-key policy does not apply to a person's own session.
+    await expect(
+      resolveProviderAccountSelections(
+        { harness: "opencode", unattended: false, userId: OWNER },
+        stores({
+          defaults: { [OWNER]: [providerDefault("openai", OPENAI_ACCOUNT_ID, "api_key")] },
+          accounts: [account(OPENAI_ACCOUNT_ID, "openai", { status: "reconnect_required" })],
+        })
+      )
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
   it("resolves an automation's unpinned providers to API keys, skipping the owner's default", async () => {
     const deps = stores({
       defaults: { [OWNER]: [providerDefault("openai", OPENAI_ACCOUNT_ID)] },

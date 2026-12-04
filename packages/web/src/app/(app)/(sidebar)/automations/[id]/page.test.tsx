@@ -318,6 +318,34 @@ describe("AutomationDetailPage authorization", () => {
       expect(screen.queryByText(REASON)).not.toBeInTheDocument();
     });
 
+    it("disables Resume for anyone but the owner, with the reason, and keeps Delete", async () => {
+      const resumeReason =
+        "This automation runs on its owner's ChatGPT account, so only its owner can resume it.";
+      automation.capabilities = { canRead: true, canManage: true, canTrigger: true };
+      automation.providerSelections = PINNED;
+      automation.enabled = false;
+      await renderPage();
+      await screen.findByRole("heading", { name: "Nightly review" });
+
+      const resume = screen.getByRole("button", { name: "Resume" });
+      expect(resume).toBeDisabled();
+      expect(resume).toHaveAccessibleDescription(resumeReason);
+      fireEvent.click(resume);
+      expect(browserApiFetch).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
+    });
+
+    it("keeps Resume enabled for the owner", async () => {
+      automation.capabilities = { canRead: true, canManage: true, canTrigger: true };
+      automation.providerSelections = PINNED;
+      automation.enabled = false;
+      automation.userId = CURRENT_USER_ID;
+      await renderPage();
+      await screen.findByRole("heading", { name: "Nightly review" });
+
+      expect(screen.getByRole("button", { name: "Resume" })).toBeEnabled();
+    });
+
     it("keeps Trigger Now enabled for anyone on an unpinned automation", async () => {
       automation.capabilities = { canRead: true, canManage: true, canTrigger: true };
       automation.providerSelections = { openai: { mode: "api_key" } };

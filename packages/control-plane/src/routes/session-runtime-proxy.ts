@@ -24,6 +24,7 @@ import {
   viewerFromContext,
 } from "../authorization/session-admission";
 import { resolverDecides } from "../authorization/teams-enforcement";
+import { sessionSandboxAccessRefusal } from "../model-provider-accounts/session-account-ownership";
 import type { SubscriptionProviderId } from "@open-inspect/shared/types/provider-accounts";
 import { SessionInternalPaths, type SessionInternalPath } from "../session/contracts";
 import type { Env } from "../types";
@@ -199,17 +200,28 @@ async function handleSessionSnapshot(
     ctx.sessionAdmission?.row.collaboratorIds ??
     (await new SessionCollaboratorStore(ctx.db).listUserIds(sessionId));
   const accessRow = { ...row, ownerUserId: row.userId ?? null, collaboratorIds: collaborators };
-  const sandboxAllowed = resolverDecides(teamsEnforcementMode(ctx, env), accessRow, "sandbox")
-    ? checkSessionAccess(viewer, accessRow, "sandbox").allowed
-    : ctx.authorization?.permissions.includes("sessions.sandbox_access");
+  const sandboxRestriction = ctx.authorization
+    ? await sessionSandboxAccessRefusal(ctx.db, sessionId, ctx.authorization.userId)
+    : null;
+  const sandboxAllowed =
+    !sandboxRestriction &&
+    (resolverDecides(teamsEnforcementMode(ctx, env), accessRow, "sandbox")
+      ? checkSessionAccess(viewer, accessRow, "sandbox").allowed
+      : ctx.authorization?.permissions.includes("sessions.sandbox_access"));
   const snapshot = sandboxAllowed ? parsed.data : redactSessionSnapshotSandboxAccess(parsed.data);
+  const capabilities = effectiveSessionCapabilities(
+    viewer,
+    accessRow,
+    teamsEnforcementMode(ctx, env)
+  );
   snapshot.session = {
     ...snapshot.session,
     ownerUserId: row.userId ?? null,
     ownerTeamId: row.ownerTeamId,
     visibility: row.visibility,
     collaborators: [...collaborators],
-    capabilities: effectiveSessionCapabilities(viewer, accessRow, teamsEnforcementMode(ctx, env)),
+    capabilities: sandboxRestriction ? { ...capabilities, canSandbox: false } : capabilities,
+    sandboxRestriction,
   };
   const headers = new Headers(response.headers);
   headers.delete("Content-Length");

@@ -32,6 +32,11 @@ const sessionStateSchema = z.object({
    * session on a subscription account takes prompts only from the account's owner.
    */
   promptRestriction: z.string().nullable().optional(),
+  /**
+   * Why this viewer may not open the session's sandbox (terminal, editor, tunnels), or null. Per
+   * viewer: a session on a subscription account opens its sandbox only to the account's owner.
+   */
+  sandboxRestriction: z.string().nullable().optional(),
   title: z.string().nullable(),
   repoOwner: z.string().nullable(),
   repoName: z.string().nullable(),

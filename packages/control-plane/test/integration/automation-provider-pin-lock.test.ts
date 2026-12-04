@@ -2,7 +2,8 @@
  * An automation pinned to its owner's subscription account through the deployed Worker against
  * real D1: like one that selects a personal MCP server, only its owner may edit or pin it, and its
  * executor cannot change while it is pinned. Only its owner may trigger it manually, because a
- * manual run executes as whoever triggers it.
+ * manual run executes as whoever triggers it, or resume it, because a resumed schedule runs on the
+ * owner's subscription again. Pause and delete stay open to administrators.
  */
 
 import { env } from "cloudflare:test";
@@ -214,5 +215,50 @@ describe("manual triggers of a pinned automation", () => {
       (await asUser(ADMIN, "/automations/auto-plain/trigger", { method: "POST" })).status
     ).toBe(201);
     expect(await fetchRuns("auto-plain")).toHaveLength(1);
+  });
+});
+
+describe("resuming a pinned automation", () => {
+  async function pausedAutomation(id: string, pinnedAccountId?: string) {
+    await saveAutomation(id, OWNER, pinnedAccountId);
+    expect((await asUser(OWNER, `/automations/${id}/pause`, { method: "POST" })).status).toBe(200);
+  }
+
+  it("refuses an administrator and leaves the automation paused", async () => {
+    await pausedAutomation("auto-pinned", OWNER_ACCOUNT);
+
+    const response = await asUser(ADMIN, "/automations/auto-pinned/resume", { method: "POST" });
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      error:
+        "This automation runs on its owner's ChatGPT account, so only its owner can resume it.",
+      code: "automation_owner_locked",
+    });
+    expect(await new AutomationStore(env.DB).getById("auto-pinned")).toMatchObject({
+      enabled: 0,
+      next_run_at: null,
+    });
+  });
+
+  it("lets the owner resume it", async () => {
+    await pausedAutomation("auto-pinned", OWNER_ACCOUNT);
+
+    expect(
+      (await asUser(OWNER, "/automations/auto-pinned/resume", { method: "POST" })).status
+    ).toBe(200);
+    expect(await new AutomationStore(env.DB).getById("auto-pinned")).toMatchObject({ enabled: 1 });
+  });
+
+  it("lets an administrator resume an unpinned automation and delete a pinned one", async () => {
+    await pausedAutomation("auto-plain");
+    expect((await asUser(ADMIN, "/automations/auto-plain/resume", { method: "POST" })).status).toBe(
+      200
+    );
+
+    await pausedAutomation("auto-pinned", OWNER_ACCOUNT);
+    expect((await asUser(ADMIN, "/automations/auto-pinned", { method: "DELETE" })).status).toBe(
+      200
+    );
   });
 });

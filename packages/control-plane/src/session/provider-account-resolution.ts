@@ -105,24 +105,30 @@ async function resolveProvider(
   }
   if (input.useDefaults === false) return apiKey(provider, "automation_api_key");
 
+  // A strict harness has no legacy scoped-OAuth path; with nothing selected it
+  // runs on the API key (platform key or user secret), as Anthropic does.
+  const unselected = () =>
+    capabilities.selectionPolicy === "strict"
+      ? apiKey(provider, "api_key_fallback")
+      : noSelectionFallback(provider);
   const userDefault =
     input.userId === null ? null : await stores.defaults.get(input.userId, provider);
-  const account =
-    userDefault === null
-      ? null
-      : await policy.validateDefault(provider, userDefault.providerAccountId, input.userId);
-  if (!userDefault || !account) {
-    // A strict harness has no legacy scoped-OAuth path; with nothing selected it
-    // runs on the API key (platform key or user secret), as Anthropic does.
-    if (capabilities.selectionPolicy === "strict") return apiKey(provider, "api_key_fallback");
-    return noSelectionFallback(provider);
-  }
+  if (!userDefault) return unselected();
+  // Both short-circuits come before the default is validated: a default the session would not
+  // use anyway (wrong harness, or an unattended run set to the API key) must not fail the
+  // session because its account needs reconnecting.
   if (!harnessSupportsProviderAuth(input.harness, provider, "provider_account")) {
     return apiKey(provider, "harness_fallback");
   }
   if (input.unattended && userDefault.unattendedMode === "api_key") {
     return apiKey(provider, "unattended_policy");
   }
+  const account = await policy.validateDefault(
+    provider,
+    userDefault.providerAccountId,
+    input.userId
+  );
+  if (!account) return unselected();
   return {
     provider,
     authMode: "provider_account",

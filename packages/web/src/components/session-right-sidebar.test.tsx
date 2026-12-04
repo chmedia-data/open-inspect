@@ -665,6 +665,32 @@ describe("SessionRightSidebar", () => {
     expect(screen.getByText("main")).toBeVisible();
   });
 
+  it("shows why the sandbox is closed on a session that runs on someone else's subscription", () => {
+    const reason =
+      "This session runs on a personal ChatGPT account. Only its owner can open the sandbox terminal and editor.";
+    render(
+      <Sidebar
+        sessionId="session-1"
+        sessionState={{
+          ...sessionState,
+          sandboxStatus: "ready",
+          sandboxRestriction: reason,
+        }}
+        participants={[]}
+        presenceSynced={false}
+        events={[]}
+        artifacts={[]}
+        onOpenMedia={vi.fn()}
+        capabilities={{ ...FULL_CAPABILITIES, sandboxAccess: false }}
+      />
+    );
+
+    selectTab("Tools");
+    expect(screen.queryByText("Terminal")).not.toBeInTheDocument();
+    expect(screen.queryByText("Open Editor")).not.toBeInTheDocument();
+    expect(screen.getByText(reason)).toBeVisible();
+  });
+
   it("keeps its ARIA target mounted when closed", () => {
     render(
       <Sidebar

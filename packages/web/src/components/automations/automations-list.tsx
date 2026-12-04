@@ -29,7 +29,7 @@ import { useEnvironments } from "@/hooks/use-environments";
 import { formatFutureRelativeTime } from "@/lib/time";
 import { formatAutomationTargetsLabel } from "@/lib/repo-label";
 import { automationNavigation } from "@/lib/automation-navigation";
-import { manualTriggerLockReason } from "@/lib/automation-trigger-lock";
+import { manualTriggerLockReason, resumeLockReason } from "@/lib/automation-trigger-lock";
 
 interface AutomationsListProps {
   teamId?: string;
@@ -146,6 +146,8 @@ export function AutomationsList({
           const triggerLockReason = canTrigger
             ? manualTriggerLockReason(automation, viewerUserId)
             : null;
+          const resumeLock =
+            canManage && !automation.enabled ? resumeLockReason(automation, viewerUserId) : null;
           return (
             <div
               key={automation.id}
@@ -192,9 +194,18 @@ export function AutomationsList({
                         Pause
                       </Button>
                     ) : (
-                      <Button variant="ghost" size="xs" onClick={() => onResume(automation.id)}>
-                        Resume
-                      </Button>
+                      // A disabled button takes no pointer events, so the wrapper carries the reason.
+                      <span title={resumeLock ?? undefined} className="inline-flex">
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          disabled={resumeLock !== null}
+                          aria-description={resumeLock ?? undefined}
+                          onClick={() => onResume(automation.id)}
+                        >
+                          Resume
+                        </Button>
+                      </span>
                     ))}
                   {canTrigger && (
                     // A disabled button takes no pointer events, so the wrapper carries the reason.
@@ -237,6 +248,7 @@ export function AutomationsList({
                     <DropdownMenuContent align="end" className="sm:hidden">
                       {canManage && (
                         <DropdownMenuItem
+                          disabled={resumeLock !== null}
                           onSelect={() =>
                             automation.enabled ? onPause(automation.id) : onResume(automation.id)
                           }
@@ -256,6 +268,11 @@ export function AutomationsList({
                       {triggerLockReason && (
                         <p className="max-w-64 px-2 py-1.5 text-xs text-muted-foreground">
                           {triggerLockReason}
+                        </p>
+                      )}
+                      {resumeLock && (
+                        <p className="max-w-64 px-2 py-1.5 text-xs text-muted-foreground">
+                          {resumeLock}
                         </p>
                       )}
                       {canManage && (

@@ -23,7 +23,7 @@ import { useAutomationActions } from "@/hooks/use-automation-actions";
 import { useAutomationScope } from "@/hooks/use-automation-scope";
 import { useCanCreateAutomation } from "@/hooks/use-can-create-automation";
 import { useAuthSession } from "@/lib/auth-session";
-import { manualTriggerLockReason } from "@/lib/automation-trigger-lock";
+import { manualTriggerLockReason, resumeLockReason } from "@/lib/automation-trigger-lock";
 
 const HISTORY_PAGE_SIZE = 20;
 
@@ -105,6 +105,8 @@ export default function AutomationDetailPage({ params }: { params: Promise<{ id:
   const triggerLockReason = canTrigger
     ? manualTriggerLockReason(automation, authSession?.user?.id)
     : null;
+  const resumeLock =
+    canManage && !automation.enabled ? resumeLockReason(automation, authSession?.user?.id) : null;
 
   return (
     <div className="h-full flex flex-col">
@@ -183,6 +185,8 @@ export default function AutomationDetailPage({ params }: { params: Promise<{ id:
                     variant="outline"
                     size="sm"
                     className="w-full sm:w-auto"
+                    disabled={resumeLock !== null}
+                    aria-describedby={resumeLock ? "resume-lock-reason" : undefined}
                     onClick={() => void act(id, "resume")}
                   >
                     Resume
@@ -224,6 +228,12 @@ export default function AutomationDetailPage({ params }: { params: Promise<{ id:
           {triggerLockReason && (
             <p id="trigger-lock-reason" className="mb-6 text-sm text-muted-foreground">
               {triggerLockReason}
+            </p>
+          )}
+
+          {resumeLock && (
+            <p id="resume-lock-reason" className="mb-6 text-sm text-muted-foreground">
+              {resumeLock}
             </p>
           )}
 

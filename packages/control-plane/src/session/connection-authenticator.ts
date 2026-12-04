@@ -55,6 +55,9 @@ import { effectiveSessionCapabilities } from "../authorization/session-admission
 const WS_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 /** Dependencies for authenticating sockets and validating browser authorization. */
+const SANDBOX_RESTRICTION_UNAVAILABLE =
+  "Sandbox access could not be checked. Reload the session to try again.";
+
 export interface SessionConnectionAuthenticatorDeps {
   wsManager: SessionWebSocketManager;
   sessionCoreRepository: SessionCoreRepository;
@@ -85,6 +88,11 @@ export interface SessionConnectionAuthenticatorDeps {
    * admission enforces the same rule.
    */
   getPromptAuthorRefusal?: (userId: string) => Promise<string | null>;
+  /**
+   * Why this user may not open the session's sandbox, or null. Enforced here: a refused viewer
+   * gets a snapshot without sandbox URLs and `canSandbox: false`.
+   */
+  getSandboxAccessRefusal?: (userId: string) => Promise<string | null>;
   /** The session-scoped logger; upgrade/subscribe paths also receive request-scoped children. */
   log: Logger;
 }
@@ -459,6 +467,15 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
         participant.canonical_user_id ?? participant.user_id,
         log
       );
+      const sandboxRestriction = await this.resolveSandboxRestriction(
+        participant.canonical_user_id ?? participant.user_id,
+        log
+      );
+      const capabilities = effectiveSessionCapabilities(
+        resolution.viewer,
+        resolution.row,
+        resolution.mode
+      );
       const clientInfo: ClientInfo = {
         participantId: participant.id,
         userId: participant.canonical_user_id ?? participant.user_id,
@@ -476,9 +493,10 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
             ws,
             clientInfo,
             enrichment,
-            effectiveSessionCapabilities(resolution.viewer, resolution.row, resolution.mode),
+            sandboxRestriction ? { ...capabilities, canSandbox: false } : capabilities,
             canManageSessionBudget(resolution.row.ownerUserId, resolution.authorization),
-            promptRestriction
+            promptRestriction,
+            sandboxRestriction
           )
         );
         if (!activated) {
@@ -522,7 +540,8 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
     enrichment: Parameters<SessionSnapshotReader["readSessionSnapshot"]>[0],
     capabilities: SessionCapabilities,
     canManageBudget: boolean,
-    promptRestriction: string | null
+    promptRestriction: string | null,
+    sandboxRestriction: string | null
   ): boolean {
     const { wsManager, snapshotReader } = this.deps;
     const snapshot = snapshotReader.readSessionSnapshot(enrichment);
@@ -535,7 +554,12 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
       !wsManager.send(ws, {
         type: "subscribed",
         ...authorizedSnapshot,
-        session: { ...authorizedSnapshot.session, capabilities, promptRestriction },
+        session: {
+          ...authorizedSnapshot.session,
+          capabilities,
+          promptRestriction,
+          sandboxRestriction,
+        },
         participantId: client.participantId,
         participant: {
           participantId: client.participantId,
@@ -550,6 +574,18 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
     }
 
     return true;
+  }
+
+  /** Fails closed: the snapshot carries the sandbox URLs only when the lookup clears the viewer. */
+  private async resolveSandboxRestriction(userId: string, log: Logger): Promise<string | null> {
+    try {
+      return (await this.deps.getSandboxAccessRefusal?.(userId)) ?? null;
+    } catch (error) {
+      log.warn("Failed to resolve sandbox restriction", {
+        error: error instanceof Error ? error : String(error),
+      });
+      return SANDBOX_RESTRICTION_UNAVAILABLE;
+    }
   }
 
   /** Best effort: a failed lookup shows no reason, and prompt admission still refuses. */

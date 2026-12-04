@@ -235,8 +235,8 @@ export async function automationExecutorLock(
 /**
  * The owner lock: while an automation's stored selection names a personal server, or it is pinned
  * to its owner's subscription account, its runs act as the owner, so only the owner acting as
- * themselves may change it. Anyone else, administrators included, may still pause, resume or
- * delete it. Returns the refusal, or null when this caller may edit.
+ * themselves may change it. Anyone else, administrators included, may still pause or delete it;
+ * resuming a pinned automation is the owner's too (see automationPinnedRunOwnerLock). Returns the refusal, or null when this caller may edit.
  */
 export async function automationOwnerLock(
   ctx: RequestContext,
@@ -296,21 +296,24 @@ export function automationProviderPinOwnerOnly(
 }
 
 /**
- * The owner lock on a manual run: a firing triggered by hand executes as the caller, and a pinned
- * account is its owner's own seat, so only the owner, signed in as themselves, may trigger a pinned
- * automation. Anyone else is refused rather than run on API keys behind the owner's back. Scheduled
- * and event firings execute as the owner and are unaffected. Returns the refusal, or null.
+ * The owner lock on starting runs: a pinned account is its owner's own seat, so only the owner,
+ * signed in as themselves, may trigger a pinned automation by hand or resume its schedule. A manual
+ * firing executes as the caller, and a resumed schedule fires runs on the owner's subscription that
+ * the owner chose to stop. Anyone else is refused, administrators included; they may still pause
+ * or delete it. Returns the refusal, or null.
  */
-export async function automationManualTriggerOwnerLock(
+export async function automationPinnedRunOwnerLock(
   ctx: RequestContext,
-  automation: AutomationRow
+  automation: AutomationRow,
+  action: "trigger" | "resume"
 ): Promise<Response | null> {
   if (actsAsUser(ctx, automation.user_id)) return null;
   const pinned = await storedSubscriptionPins(ctx, automation);
   if (pinned.length === 0) return null;
+  const verb = action === "trigger" ? "trigger it manually" : "resume it";
   return json(
     {
-      error: `This automation runs on its owner's ${subscriptionAccounts(pinned)}, so only its owner can trigger it manually.`,
+      error: `This automation runs on its owner's ${subscriptionAccounts(pinned)}, so only its owner can ${verb}.`,
       code: "automation_owner_locked",
     },
     403
