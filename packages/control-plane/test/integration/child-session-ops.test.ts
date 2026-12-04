@@ -39,6 +39,7 @@ describe("Child session operations (list, get, cancel)", () => {
     const now = Date.now();
     await store.create({
       id: pName,
+      userId: "user-1",
       ownerTeamId: null,
       visibility: "workspace",
       title: "Parent Session",
@@ -55,6 +56,7 @@ describe("Child session operations (list, get, cancel)", () => {
     });
     await store.create({
       id: childName,
+      userId: "user-1",
       ownerTeamId: null,
       visibility: "workspace",
       title: "Child Session",
@@ -123,6 +125,7 @@ describe("Child session operations (list, get, cancel)", () => {
     const now = Date.now();
     await store.create({
       id,
+      userId: "user-1",
       ownerTeamId: null,
       visibility: "workspace",
       title: "Nested Session",
@@ -596,8 +599,12 @@ describe("Child session operations (list, get, cancel)", () => {
       await serviceFetch("https://test.local/me/authorization", {
         as: { userId: ownerId, role: "member" },
       });
-      await env.DB.prepare("UPDATE sessions SET visibility = 'private', user_id = ? WHERE id = ?")
-        .bind(ownerId, childName)
+      // A parent's child is its owner's: the parent's sandbox reaches no one else's.
+      await env.DB.prepare("UPDATE sessions SET user_id = ? WHERE id IN (?, ?)")
+        .bind(ownerId, pName, childName)
+        .run();
+      await env.DB.prepare("UPDATE sessions SET visibility = 'private' WHERE id = ?")
+        .bind(childName)
         .run();
       await runInSessionDO(parentStub, (_instance: SessionDO, state) => {
         state.storage.sql.exec(
@@ -723,8 +730,11 @@ describe("Child session operations (list, get, cancel)", () => {
       const { pName, childName, parentStub, sandboxToken } = await setupParentAndChild();
       const ownerId = "22222222222222222222222222222222";
       await seedActiveUser(ownerId);
-      await env.DB.prepare("UPDATE sessions SET visibility = 'private', user_id = ? WHERE id = ?")
-        .bind(ownerId, childName)
+      await env.DB.prepare("UPDATE sessions SET user_id = ? WHERE id IN (?, ?)")
+        .bind(ownerId, pName, childName)
+        .run();
+      await env.DB.prepare("UPDATE sessions SET visibility = 'private' WHERE id = ?")
+        .bind(childName)
         .run();
       await runInSessionDO(parentStub, (_instance: SessionDO, state) => {
         state.storage.sql.exec(
@@ -742,6 +752,48 @@ describe("Child session operations (list, get, cancel)", () => {
       );
       expect(response.status).toBe(200);
     });
+
+    it.each([
+      ["prompt", { content: "Continue" }],
+      ["cancel", { cancelNested: false }],
+    ] as const)(
+      "never lets the parent's sandbox %s a child someone else owns, its prompt author included",
+      async (action, body) => {
+        const { pName, childName, parentStub, childStub, sandboxToken, store } =
+          await setupParentAndChild({ childStatus: "active" });
+        const otherId = "44444444444444444444444444444444";
+        await seedActiveUser(otherId);
+        await env.DB.prepare("UPDATE sessions SET user_id = ? WHERE id = ?")
+          .bind(otherId, childName)
+          .run();
+        await runInSessionDO(parentStub, (_instance: SessionDO, state) => {
+          state.storage.sql.exec(
+            "UPDATE messages SET admitted_canonical_user_id = ? WHERE status = 'processing'",
+            otherId
+          );
+        });
+
+        const response = await SELF.fetch(
+          `https://test.local/sessions/${pName}/children/${childName}/${action}`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${sandboxToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(body),
+          }
+        );
+
+        expect(response.status).toBe(404);
+        expect((await store.get(childName))?.status).toBe("active");
+        const [messages] = await queryDO<{ count: number }>(
+          childStub,
+          "SELECT COUNT(*) AS count FROM messages"
+        );
+        expect(messages?.count).toBe(0);
+      }
+    );
 
     it("refuses a prompt when the child moved to another team", async () => {
       const { pName, childName, sandboxToken } = await setupParentAndChild();

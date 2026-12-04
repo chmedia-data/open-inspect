@@ -6,6 +6,7 @@ import {
   resolverDecides,
 } from "../authorization/teams-enforcement";
 import { SessionIndexStore } from "../db/session-index";
+import { sessionAccessFields } from "../authorization/session-access-fields";
 import { TeamMembershipStore } from "../db/team-memberships";
 import { SessionCollaboratorStore } from "../db/session-collaborators";
 import type { SqlDatabase } from "../db/sql-database";
@@ -42,9 +43,8 @@ export async function assertMcpUserAccess(
   const mode = parseTeamsEnforcementMode(env.TEAMS_ENFORCEMENT);
   const row = {
     ...session,
-    ownerUserId: session.userId ?? null,
+    ...sessionAccessFields(session),
     collaboratorIds,
-    automationId: session.automationId ?? null,
   };
   const viewer = {
     kind: "user" as const,

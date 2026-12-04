@@ -13,7 +13,8 @@
 --      only archive it.
 --   5. Defaults move to the owner's user default, then the workspace table goes.
 --   6. Automation pins survive only on user-owned automations whose owner owns the account.
---   7. Sessions bound to an account their creator does not own are deleted.
+--   7. Sessions bound to an account their creator does not own, and team-owned automation runs
+--      bound to any account, are deleted.
 --   8. Custom roles that could see or manage provider accounts may connect their own.
 
 -- 1.
@@ -140,6 +141,8 @@ WHERE auth_mode = 'provider_account'
 --    sessions carry no legacy GitHub-id creator, so a NULL creator owns nothing. Every table that
 --    references sessions cascades, or sets its reference to NULL, and the root trigger detaches
 --    the children of a deleted parent; this is the same D1-only delete the app performs.
+--    A team-owned automation's run is steered by every member of its team, so it runs on API keys
+--    only: one bound to any account, its creator's own included, is deleted too.
 DELETE FROM sessions
 WHERE id IN (
   SELECT auth.session_id
@@ -151,6 +154,7 @@ WHERE id IN (
       account.owner_user_id IS NULL
       OR session.user_id IS NULL
       OR account.owner_user_id <> session.user_id
+      OR (session.owner_team_id IS NOT NULL AND session.automation_id IS NOT NULL)
     )
 );
 

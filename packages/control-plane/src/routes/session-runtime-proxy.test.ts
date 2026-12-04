@@ -61,7 +61,7 @@ function createDatabase(options: DatabaseOptions = {}): SqlDatabase {
     return null;
   };
   const row = (sql: string): unknown => {
-    if (sql.includes("SELECT * FROM sessions")) {
+    if (sql.startsWith("SELECT *") && sql.includes("FROM sessions WHERE id")) {
       const session =
         options.visibility === "private"
           ? { ...TEST_SESSION_ROW, visibility: "private", user_id: "another-user" }

@@ -11,6 +11,7 @@ import { SessionIndexStore } from "../../src/db/session-index";
 import { SessionMemorySelectionStore } from "../../src/db/session-memory-selections";
 import { UserStore } from "../../src/db/user-store";
 import { estimateSelectionTokens } from "../../src/memory/selection";
+import type { SessionModelProviderAuthInput } from "../../src/model-provider-accounts/provider-auth-contracts";
 import { resolvedPin } from "../../src/session/pinned";
 import { cleanD1Tables } from "./cleanup";
 import {
@@ -472,7 +473,11 @@ describe("child sessions spawned through the route", () => {
   });
 
   /** A root session of OWNER's that pinned a personal memory, processing `promptBy`'s prompt. */
-  async function parent(id: string, promptBy: string) {
+  async function parent(
+    id: string,
+    promptBy: string,
+    providerAuth: SessionModelProviderAuthInput[] = TEST_SESSION_PROVIDER_AUTH
+  ) {
     await new SessionIndexStore(env.DB).create({
       id,
       title: "Parent",
@@ -485,7 +490,7 @@ describe("child sessions spawned through the route", () => {
       reasoningEffort: null,
       baseBranch: null,
       status: "active",
-      providerAuth: TEST_SESSION_PROVIDER_AUTH,
+      providerAuth,
       memory: resolvedPin(
         await memorySelectorForTest().select({
           principal: { userId: OWNER, ownerTeamId: null },
@@ -619,6 +624,42 @@ describe("child sessions spawned through the route", () => {
     expect(autofixChild.items).toEqual([]);
     // Its first prompt counts as the Autofix turn did: no one's.
     expect(await promptAccount(autofixChildId, "Look into it")).toBeNull();
+  });
+
+  it("spawns and steers a child on an Autofix turn of a session on the owner's subscription", async () => {
+    const accountId = "f".repeat(32);
+    await env.DB.prepare(
+      `INSERT INTO model_provider_accounts
+         (id, provider, display_name, status, owner_user_id, created_by, created_at, updated_at)
+       VALUES (?, 'openai', 'Owner ChatGPT', 'active', ?, ?, 1, 1)`
+    )
+      .bind(accountId, OWNER, OWNER)
+      .run();
+    const stub = await parent("autofix-on-subscription", OWNER, [
+      {
+        provider: "openai",
+        authMode: "provider_account",
+        providerAccountId: accountId,
+        selectionSource: "explicit",
+      },
+      { provider: "xai", authMode: "api_key", selectionSource: "explicit" },
+      { provider: "anthropic", authMode: "api_key", selectionSource: "explicit" },
+    ]);
+    await processAutofixMappedToOwner(stub);
+
+    // The turn steers as the session's owner, so the child is theirs and keeps their account.
+    const childId = await spawnChild("autofix-on-subscription");
+    expect(await new SessionIndexStore(env.DB).get(childId)).toMatchObject({ userId: OWNER });
+    const binding = await env.DB.prepare(
+      "SELECT auth_mode, provider_account_id FROM session_model_provider_auth WHERE session_id = ? AND provider = 'openai'"
+    )
+      .bind(childId)
+      .first();
+    expect(binding).toEqual({ auth_mode: "provider_account", provider_account_id: accountId });
+    await followUp("autofix-on-subscription", childId);
+    // Neither prompt is the owner's own, so neither reaches their personal memory.
+    expect(await promptAccount(childId, "Look into it")).toBeNull();
+    expect(await promptAccount(childId, "Follow up")).toBeNull();
   });
 
   it.each([

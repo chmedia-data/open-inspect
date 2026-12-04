@@ -1,8 +1,16 @@
-import { env, SELF } from "cloudflare:test";
+import { createExecutionContext, env, SELF } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { sessionBatchArchiveResponseSchema } from "@open-inspect/shared/types/session-archive";
 import { cleanD1Tables } from "./cleanup";
-import { initSession, queryDO, seedMessage, serviceFetch, waitForSandboxStatus } from "./helpers";
+import {
+  initSession,
+  queryDO,
+  routeRequest,
+  seedMessage,
+  serviceFetch,
+  serviceRequestHeaders,
+  waitForSandboxStatus,
+} from "./helpers";
 
 const USER_ID = "11111111111111111111111111111111";
 const URL = "https://cp.test/sessions/batch-archive";
@@ -193,4 +201,61 @@ describe("session batch archive", () => {
     });
     expect(allowed.status).toBe(200);
   });
+  it.each(["off", "shadow", "on"] as const)(
+    "skips someone else's session for a role that may bulk-archive but not manage sessions in %s mode",
+    async (mode) => {
+      const caller = { userId: "b".repeat(32), role: "member" } as const;
+      const bulkArchive = (sessionIds: string[]) =>
+        (async () => {
+          const body = JSON.stringify({ sessionIds });
+          return routeRequest(
+            new Request(URL, {
+              method: "POST",
+              body,
+              headers: await serviceRequestHeaders(URL, { method: "POST", body, as: caller }),
+            }),
+            { ...env, TEAMS_ENFORCEMENT: mode },
+            createExecutionContext()
+          );
+        })();
+      // Sign the caller in, then give them a role with bulk archive but no session lifecycle.
+      await serviceRequestHeaders(URL, { as: caller });
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO roles (id, name, normalized_name, is_system) VALUES ('bulk-archiver', 'Bulk archiver', 'bulk archiver', 0)"
+        ),
+        env.DB.prepare(
+          "INSERT INTO role_permissions (role_id, permission_id) VALUES ('bulk-archiver', 'sessions.bulk_archive'), ('bulk-archiver', 'sessions.read')"
+        ),
+        env.DB.prepare(
+          "UPDATE user_role_assignments SET role_id = 'bulk-archiver' WHERE user_id = ?"
+        ).bind(caller.userId),
+      ]);
+      const others = await initSession({ userId: "other-owner" });
+      const own = await initSession({ userId: caller.userId });
+      for (const session of [others, own]) await waitForSandboxStatus(session.stub, "failed");
+
+      const response = await bulkArchive([others.sessionName, own.sessionName]);
+
+      expect(response.status).toBe(200);
+      // Only enforcement on also requires session lifecycle for the caller's own session.
+      expect(await response.json()).toEqual(
+        mode === "on"
+          ? {
+              results: [],
+              skipped: [
+                { sessionId: others.sessionName, reason: "missing_permission" },
+                { sessionId: own.sessionName, reason: "missing_permission" },
+              ],
+            }
+          : {
+              results: [{ sessionId: own.sessionName, outcome: "archived" }],
+              skipped: [{ sessionId: others.sessionName, reason: "missing_permission" }],
+            }
+      );
+      expect(
+        await queryDO<{ status: string }>(others.stub, "SELECT status FROM session")
+      ).not.toEqual([{ status: "archived" }]);
+    }
+  );
 });

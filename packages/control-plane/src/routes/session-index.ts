@@ -26,6 +26,7 @@ import {
 import { isCanonicalUserId } from "@open-inspect/shared/user-id";
 import { canonicalUserIdOf } from "../auth/principal";
 import { SessionIndexStore } from "../db/session-index";
+import { sessionAccessFields } from "../authorization/session-access-fields";
 import {
   error,
   GITHUB_USER_OR_SERVICE_ROUTE,
@@ -190,21 +191,21 @@ export async function handleListSessions(
     })
   );
   if (result instanceof Response) return result;
-  const collaborators = await new SessionCollaboratorStore(ctx.db).listForSessions(
-    result.sessions.map((row) => row.id),
-    { privateOnly: true }
-  );
+  const sessionIds = result.sessions.map((row) => row.id);
+  const [collaborators, bound] = await Promise.all([
+    new SessionCollaboratorStore(ctx.db).listForSessions(sessionIds, { privateOnly: true }),
+    store.listProviderAccountBound(sessionIds),
+  ]);
   const sessions = result.sessions.map((row) => ({
     ...row,
     capabilities: effectiveSessionCapabilities(
       viewer,
       {
         id: row.id,
-        ownerUserId: row.userId ?? null,
+        ...sessionAccessFields(row, bound.has(row.id)),
         ownerTeamId: row.ownerTeamId,
         visibility: row.visibility,
         collaboratorIds: collaborators.get(row.id) ?? [],
-        automationId: row.automationId ?? null,
       },
       teamsEnforcementMode(ctx, env)
     ),
@@ -362,20 +363,20 @@ async function encodeInboxPage(
   mode: TeamsEnforcementMode
 ) {
   const sessions = result.items.flatMap((item) => [item.rootSession, ...item.descendantSessions]);
-  const collaborators = await new SessionCollaboratorStore(ctx.db).listForSessions(
-    sessions.map((row) => row.id),
-    { privateOnly: true }
-  );
+  const sessionIds = sessions.map((row) => row.id);
+  const [collaborators, bound] = await Promise.all([
+    new SessionCollaboratorStore(ctx.db).listForSessions(sessionIds, { privateOnly: true }),
+    new SessionIndexStore(ctx.db).listProviderAccountBound(sessionIds),
+  ]);
   const capabilities = (row: ListSessionInboxResult["items"][number]["rootSession"]) =>
     effectiveSessionCapabilities(
       viewer,
       {
         id: row.id,
-        ownerUserId: row.userId,
+        ...sessionAccessFields(row, bound.has(row.id)),
         ownerTeamId: row.ownerTeamId,
         visibility: row.visibility,
         collaboratorIds: collaborators.get(row.id) ?? [],
-        automationId: row.automationId ?? null,
       },
       mode
     );

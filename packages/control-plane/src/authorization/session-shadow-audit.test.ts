@@ -19,6 +19,7 @@ const row: SessionAccessRow = {
   visibility: "team",
   collaboratorIds: ["collaborator"],
   automationId: null,
+  providerAccountBound: false,
 };
 const viewer: SessionViewer = {
   kind: "user",

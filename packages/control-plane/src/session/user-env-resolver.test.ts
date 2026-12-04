@@ -7,7 +7,9 @@
  * return surface rather than the fakes.
  */
 
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { TeamMembershipStore } from "../db/team-memberships";
+import { UserStore } from "../db/user-store";
 import { UserEnvResolver } from "./user-env-resolver";
 import { resolveSessionRepoId } from "./repo-id-resolution";
 import {
@@ -89,7 +91,7 @@ class FakeStatement implements SqlStatement {
   }
 
   first<T = Record<string, unknown>>(): Promise<T | null> {
-    if (this.query === "SELECT * FROM sessions WHERE id = ?") {
+    if (this.query.startsWith("SELECT *") && this.query.endsWith("FROM sessions WHERE id = ?")) {
       this.db.sessionIndexBinds.push(this.bound[0]);
       return Promise.resolve(this.db.sessionIndexRow as T | null);
     }
@@ -261,6 +263,7 @@ function makeHarness(
     /** Omit to model an unset SECRETS_CAP_ENFORCEMENT (fail-closed enforce). */
     capEnforcement?: string;
     resolveRepoId?: (session: SessionRow) => Promise<number>;
+    githubBotUsername?: string;
   } = {}
 ) {
   const session = options.session === undefined ? sessionRow() : options.session;
@@ -312,6 +315,7 @@ function makeHarness(
     durableObjectId: "do-id-fallback",
     repoSecretsEncryptionKey: options.encryptionKey ?? ENCRYPTION_KEY,
     secretsCapEnforcement: options.capEnforcement,
+    githubBotUsername: options.githubBotUsername,
     log,
   });
 
@@ -725,6 +729,29 @@ describe("UserEnvResolver", () => {
       }
     );
 
+    it("fails the prompt before spawn on a team automation's run bound to any account", async () => {
+      const h = makeHarness();
+      h.db.sessionIndexRow = {
+        ...h.db.sessionIndexRow,
+        owner_team_id: "team-1",
+        automation_id: "automation-1",
+        visibility: "team",
+      };
+      h.db.providerAuthRows = providerAuthRows({
+        openai: "api_key",
+        xai: "api_key",
+        anthropic: "provider_account",
+      });
+      // Its creator's own account included.
+      h.db.accountRow = accountRow("active");
+
+      await expect(
+        h.resolver.getProviderAuthenticationError("anthropic/claude-sonnet-4-6")
+      ).resolves.toBe(
+        "This team automation's session is bound to a Claude account, but team automations run on API keys only. Start a new run."
+      );
+    });
+
     it("returns null for non-subscription providers", async () => {
       const h = makeHarness();
       h.db.providerAuthRows = providerAuthRows(API_KEY_MODES);
@@ -732,6 +759,112 @@ describe("UserEnvResolver", () => {
       await expect(
         h.resolver.getProviderAuthenticationError("anthropic/claude-sonnet-4-5")
       ).resolves.toBeNull();
+    });
+  });
+  describe("who may steer the session", () => {
+    const OTHER_ID = "o".repeat(32);
+    const BOT = "open-inspect[bot]";
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    /** A harness whose session index row is OWNER's, and GitHub user 7 maps to `linkedUserId`. */
+    function steering(
+      linkedUserId: string | null,
+      row: Record<string, unknown> = {},
+      memberships: ReadonlyMap<string, "member" | "lead"> = new Map()
+    ) {
+      const h = makeHarness({ githubBotUsername: BOT });
+      h.db.sessionIndexRow = { ...h.db.sessionIndexRow, provider_account_bound: 0, ...row };
+      const getIdentity = vi
+        .spyOn(UserStore.prototype, "getIdentity")
+        .mockResolvedValue(
+          linkedUserId === null
+            ? null
+            : ({ userId: linkedUserId } as Awaited<ReturnType<UserStore["getIdentity"]>>)
+        );
+      vi.spyOn(TeamMembershipStore.prototype, "listForUser").mockResolvedValue(
+        new Map(memberships)
+      );
+      return { ...h, getIdentity };
+    }
+    const human = { githubUserId: "7", login: "reviewer", authorType: "human" } as const;
+    const teamRun = { owner_team_id: "team-1", automation_id: "automation-1", visibility: "team" };
+
+    it("admits the Open Inspect App's own review as the owner's turn", async () => {
+      const h = steering(null);
+
+      for (const login of [BOT, "Open-Inspect[bot]"]) {
+        await expect(
+          h.resolver.admitAutofixAuthor({ githubUserId: "41", login, authorType: "bot" })
+        ).resolves.toEqual({ kind: "admitted", ownerUserId: CREATOR_ID });
+      }
+      expect(h.getIdentity).not.toHaveBeenCalled();
+    });
+
+    it("refuses any other bot's review, an allow-listed reviewer included", async () => {
+      const h = steering(CREATOR_ID);
+
+      await expect(
+        h.resolver.admitAutofixAuthor({
+          githubUserId: "42",
+          login: "coderabbitai[bot]",
+          authorType: "bot",
+        })
+      ).resolves.toEqual({ kind: "refused" });
+      expect(h.getIdentity).not.toHaveBeenCalled();
+    });
+
+    it("refuses the App's login when no bot username is configured", async () => {
+      const h = makeHarness();
+      await expect(
+        h.resolver.admitAutofixAuthor({ githubUserId: "41", login: BOT, authorType: "bot" })
+      ).resolves.toEqual({ kind: "refused" });
+    });
+
+    it("admits the owner's own feedback through their linked GitHub account", async () => {
+      const h = steering(CREATOR_ID);
+
+      await expect(h.resolver.admitAutofixAuthor(human)).resolves.toEqual({
+        kind: "admitted",
+        ownerUserId: CREATOR_ID,
+      });
+      expect(h.getIdentity).toHaveBeenCalledWith("github", "7");
+    });
+
+    it.each([
+      ["another person", OTHER_ID],
+      ["an unlinked reviewer", null],
+    ] as const)("refuses feedback from %s", async (_label, linkedUserId) => {
+      const h = steering(linkedUserId);
+
+      await expect(h.resolver.admitAutofixAuthor(human)).resolves.toEqual({ kind: "refused" });
+    });
+
+    it("admits a team member's feedback on the team's automation run as the owner's turn", async () => {
+      const h = steering(OTHER_ID, teamRun, new Map([["team-1", "member"]]));
+
+      await expect(h.resolver.admitAutofixAuthor(human)).resolves.toEqual({
+        kind: "admitted",
+        ownerUserId: CREATOR_ID,
+      });
+      await expect(h.resolver.getPromptAuthorRefusal(OTHER_ID)).resolves.toBeNull();
+    });
+
+    it("keeps a team automation's run bound to a subscription account with its owner alone", async () => {
+      const h = steering(
+        OTHER_ID,
+        { ...teamRun, provider_account_bound: 1 },
+        new Map([["team-1", "member"]])
+      );
+
+      await expect(h.resolver.admitAutofixAuthor(human)).resolves.toEqual({ kind: "refused" });
+      // The refusal names its starter, not the team, which may not steer it.
+      await expect(h.resolver.getPromptAuthorRefusal(OTHER_ID)).resolves.toBe(
+        "Only the person who started this session can steer it. Start your own."
+      );
+      await expect(h.resolver.getPromptAuthorRefusal(CREATOR_ID)).resolves.toBeNull();
     });
   });
 });

@@ -38,17 +38,18 @@ export function makeRunRow(
 
 export async function seedRun(
   run: AutomationRunRow,
-  invocation?: { concurrencyKey: string | null }
+  invocation?: { concurrencyKey: string | null; source?: "manual" | "event" }
 ): Promise<void> {
   const invocationInsert = env.DB.prepare(
     `INSERT INTO automation_invocations
        (id, automation_id, source, scheduled_at, trigger_key, concurrency_key,
         trigger_metadata, skip_reason, failure_counted_at, created_at, updated_at)
-     VALUES (?, ?, 'manual', NULL, NULL, ?, NULL, NULL, NULL, ?, ?)
+     VALUES (?, ?, ?, NULL, NULL, ?, NULL, NULL, NULL, ?, ?)
      ON CONFLICT(id) DO NOTHING`
   ).bind(
     run.invocation_id,
     run.automation_id,
+    invocation?.source ?? "manual",
     invocation?.concurrencyKey ?? null,
     run.created_at,
     run.created_at

@@ -57,19 +57,38 @@ export interface SessionAccessRow {
   collaboratorIds: readonly string[];
   /** The automation whose run created the session (or its ancestor), or null. */
   automationId: string | null;
+  /**
+   * Whether any of the session's providers is bound to a subscription account. A seat is its
+   * holder's alone, so such a session is never shared with a team: only its owner may interact.
+   */
+  providerAccountBound: boolean;
 }
+
+type InteractionRow = Pick<
+  SessionAccessRow,
+  "ownerUserId" | "ownerTeamId" | "automationId" | "providerAccountBound"
+>;
 
 /** The denial reason, and the API `reason_code`, for interaction by anyone but the owner. */
 export const SESSION_OWNER_ONLY_REASON = "not_session_owner" satisfies AccessDenialReason;
 
 /**
- * Whether the session is a run of a team-owned automation. Its owning team's members share
- * interaction with its executor: such runs always run on API keys, never on a person's seat.
+ * Whether the session is a run of a team-owned automation. Such runs always run on API keys,
+ * never on a person's seat, which is what lets its owning team's members share interaction.
  */
 export function isTeamAutomationSession(
   row: Pick<SessionAccessRow, "ownerTeamId" | "automationId">
 ): boolean {
   return row.ownerTeamId !== null && row.automationId !== null;
+}
+
+/**
+ * Whether members of the owning team share interaction with the session's owner: a team-owned
+ * automation's run that is bound to no subscription account. A run bound to one, which only a
+ * legacy pin could have produced, is its owner's alone, like any other session.
+ */
+export function sharesTeamInteraction(row: InteractionRow): boolean {
+  return isTeamAutomationSession(row) && !row.providerAccountBound;
 }
 
 /** Actions that interact with a session: prompting, the sandbox, and lifecycle. Owner-only. */
@@ -86,7 +105,7 @@ export const SESSION_INTERACTION_ACTIONS: ReadonlySet<SessionAction> = new Set([
  */
 export function sessionInteractionDenial(
   viewer: SessionViewer,
-  row: Pick<SessionAccessRow, "ownerUserId" | "ownerTeamId" | "automationId">,
+  row: InteractionRow,
   action: SessionAction
 ): AccessDecision | null {
   if (viewer.kind !== "user" || !SESSION_INTERACTION_ACTIONS.has(action)) return null;
@@ -97,19 +116,17 @@ export function sessionInteractionDenial(
 
 /**
  * Whether `userId` may interact with the session (prompt it, open its sandbox, stop or archive
- * it): its owner, or on a team-owned automation's run a member of the owning team. Everyone who
- * may read a session can still read it; administrators get no exception.
+ * it): its owner, or on a team-owned automation's run on API keys a member of the owning team.
+ * Everyone who may read a session can still read it; administrators get no exception.
  */
 export function isSessionInteractor(
   userId: string | null,
-  row: Pick<SessionAccessRow, "ownerUserId" | "ownerTeamId" | "automationId">,
+  row: InteractionRow,
   memberships: ReadonlyMap<string, TeamRole>
 ): boolean {
   if (userId === null) return false;
   if (row.ownerUserId !== null && row.ownerUserId === userId) return true;
-  return (
-    isTeamAutomationSession(row) && row.ownerTeamId !== null && memberships.has(row.ownerTeamId)
-  );
+  return sharesTeamInteraction(row) && row.ownerTeamId !== null && memberships.has(row.ownerTeamId);
 }
 
 /**

@@ -48,6 +48,7 @@ import { INACTIVE_SESSION_STATUS_SQL } from "@open-inspect/shared/types/session-
 import { readStateFromRow, unreadSql, viewerReadStateRowSchema } from "./session-read-state";
 import {
   parseSessionRow,
+  SESSION_PROVIDER_ACCOUNT_BOUND_SQL,
   sessionRowSchema,
   toSessionFields as toEntry,
   type SessionRow,
@@ -129,6 +130,11 @@ export interface SessionEntry {
    */
   pullRequestSummary?: PullRequestSummary;
   readState?: SessionReadState;
+  /**
+   * Whether any provider is bound to a subscription account. Read by `get` and `getByIds`, which
+   * access control uses; absent from list rows.
+   */
+  providerAccountBound?: boolean;
 }
 
 /** Declarative fields used only when creating a session index row. */
@@ -485,7 +491,10 @@ export class SessionIndexStore {
   }
 
   async get(id: string): Promise<SessionEntry | null> {
-    const result = await this.db.prepare("SELECT * FROM sessions WHERE id = ?").bind(id).first();
+    const result = await this.db
+      .prepare(`SELECT *, ${SESSION_PROVIDER_ACCOUNT_BOUND_SQL} FROM sessions WHERE id = ?`)
+      .bind(id)
+      .first();
 
     const row = parseSessionRow(result);
     return row ? toEntry(row) : null;
@@ -497,7 +506,11 @@ export class SessionIndexStore {
     for (let offset = 0; offset < uniqueIds.length; offset += MAX_D1_QUERY_PARAMETERS) {
       const ids = uniqueIds.slice(offset, offset + MAX_D1_QUERY_PARAMETERS);
       const rows = await this.db
-        .prepare(`SELECT * FROM sessions WHERE id IN (${ids.map(() => "?").join(", ")})`)
+        .prepare(
+          `SELECT *, ${SESSION_PROVIDER_ACCOUNT_BOUND_SQL} FROM sessions WHERE id IN (${ids
+            .map(() => "?")
+            .join(", ")})`
+        )
         .bind(...ids)
         .all();
       for (const value of rows.results) {
@@ -506,6 +519,25 @@ export class SessionIndexStore {
       }
     }
     return result;
+  }
+
+  /** Which of these sessions have any provider bound to a subscription account. */
+  async listProviderAccountBound(sessionIds: readonly string[]): Promise<ReadonlySet<string>> {
+    const bound = new Set<string>();
+    const uniqueIds = [...new Set(sessionIds)];
+    for (let offset = 0; offset < uniqueIds.length; offset += MAX_D1_QUERY_PARAMETERS) {
+      const ids = uniqueIds.slice(offset, offset + MAX_D1_QUERY_PARAMETERS);
+      const rows = await this.db
+        .prepare(
+          `SELECT DISTINCT session_id FROM session_model_provider_auth
+           WHERE auth_mode = 'provider_account'
+             AND session_id IN (${ids.map(() => "?").join(", ")})`
+        )
+        .bind(...ids)
+        .all<{ session_id: string }>();
+      for (const row of rows.results ?? []) bound.add(row.session_id);
+    }
+    return bound;
   }
 
   private async getProviderAuth(sessionId: string): Promise<SessionModelProviderAuthInput[]> {

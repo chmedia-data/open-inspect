@@ -4,7 +4,7 @@ import {
   SESSION_OWNER_ONLY_REASON,
   checkSessionAccess,
   sessionInteractionDenial,
-  isTeamAutomationSession,
+  sharesTeamInteraction,
   sessionOwnerOnlyMessage,
   type AccessDenialReason,
   type AccessDecision,
@@ -574,7 +574,7 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
     if (decision.allowed || decision.reason !== SESSION_OWNER_ONLY_REASON) return null;
     const fallback = sessionOwnerOnlyMessage({
       ownerDisplayName: null,
-      teamAutomation: isTeamAutomationSession(resolution.row),
+      teamAutomation: sharesTeamInteraction(resolution.row),
     });
     try {
       return (await this.deps.describeOwnerOnlyRefusal?.(resolution.row)) ?? fallback;

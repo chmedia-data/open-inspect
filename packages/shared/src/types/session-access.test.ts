@@ -11,6 +11,8 @@ import {
   checkSessionAccess,
   environmentCapabilities,
   isSessionInteractor,
+  sessionInteractionDenial,
+  sharesTeamInteraction,
   sessionCapabilities,
   sessionOwnerOnlyMessage,
   sessionOwnerOnlyRefusal,
@@ -37,6 +39,7 @@ const row: SessionAccessRow = {
   visibility: "team",
   collaboratorIds: ["user_collaborator"],
   automationId: null,
+  providerAccountBound: false,
 };
 
 function viewer(
@@ -318,6 +321,27 @@ describe("checkSessionAccess", () => {
         allowed: false,
         reason: "not_member",
       });
+    });
+
+    it("keeps a run bound to a subscription account with its owner alone", () => {
+      const bound = { ...run, providerAccountBound: true } satisfies SessionAccessRow;
+      for (const action of ["collaborate", "sandbox", "lifecycle"] as const) {
+        for (const relation of ["team member", "team lead"] as const) {
+          expect(checkSessionAccess(viewer(relation, "member"), bound, action)).toEqual({
+            allowed: false,
+            reason: "not_session_owner",
+          });
+        }
+      }
+      const executor: SessionViewer = {
+        kind: "user",
+        userId: "user_executor",
+        roleKey: "member",
+        permissions: permissionsForBuiltInRole("member"),
+        suspended: false,
+        memberships: new Map([["team_one", "member"]]),
+      };
+      expect(checkSessionAccess(executor, bound, "collaborate")).toEqual({ allowed: true });
     });
 
     it("keeps an unowned team session's interaction with its owner", () => {
@@ -632,6 +656,7 @@ describe("break-glass on a private team automation run", () => {
       visibility: "private",
       collaboratorIds: [],
       automationId: "automation-1",
+      providerAccountBound: false,
     };
     const wsOwner: SessionViewer = {
       kind: "user",
@@ -659,7 +684,12 @@ describe("break-glass on a private team automation run", () => {
 });
 
 describe("owner-only interaction helpers", () => {
-  const owned = { ownerUserId: "ada", ownerTeamId: "team-a", automationId: null };
+  const owned = {
+    ownerUserId: "ada",
+    ownerTeamId: "team-a",
+    automationId: null,
+    providerAccountBound: false,
+  };
   const teamRun = { ...owned, automationId: "automation-1" };
   const member = new Map<string, TeamRole>([["team-a", "member"]]);
 
@@ -672,6 +702,27 @@ describe("owner-only interaction helpers", () => {
     expect(
       isSessionInteractor("grace", { ...teamRun, ownerTeamId: null, ownerUserId: null }, member)
     ).toBe(false);
+  });
+
+  it("never shares a run bound to a subscription account with its team", () => {
+    const bound = { ...teamRun, providerAccountBound: true };
+    expect(sharesTeamInteraction(teamRun)).toBe(true);
+    expect(sharesTeamInteraction(bound)).toBe(false);
+    expect(isSessionInteractor("grace", bound, member)).toBe(false);
+    expect(isSessionInteractor("ada", bound, new Map())).toBe(true);
+    const grace: SessionViewer = {
+      kind: "user",
+      userId: "grace",
+      roleKey: "member",
+      permissions: permissionsForBuiltInRole("member"),
+      suspended: false,
+      memberships: member,
+    };
+    expect(sessionInteractionDenial(grace, bound, "collaborate")).toEqual({
+      allowed: false,
+      reason: "not_session_owner",
+    });
+    expect(sessionInteractionDenial(grace, teamRun, "collaborate")).toBeNull();
   });
 
   it("names the owner when known and never a subscription", () => {

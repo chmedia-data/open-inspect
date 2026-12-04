@@ -27,6 +27,7 @@ import { SandboxExecutionEventHandler } from "./sandbox-events/execution.handler
 import type { SessionStatusService } from "./session-status-service";
 import type { GitHubAutofixSessionCommand } from "@open-inspect/shared";
 import { McpError } from "../mcp/errors";
+import type { AutofixAuthorAdmission, AutofixFeedbackAuthor } from "./user-env-resolver";
 
 function createParticipant(overrides: Partial<ParticipantRow> = {}): ParticipantRow {
   return {
@@ -277,7 +278,12 @@ function buildQueue(
   const getPromptAuthorRefusal = vi.fn(
     async (_authorUserId: string | null) => null as string | null
   );
-  const getAutofixAuthorRefusal = vi.fn(async (_githubUserId: string) => null as string | null);
+  const admitAutofixAuthor = vi.fn(
+    async (_author: AutofixFeedbackAuthor): Promise<AutofixAuthorAdmission> => ({
+      kind: "admitted",
+      ownerUserId: "owner-1",
+    })
+  );
 
   const alarmScheduler = createEarliestAlarmScheduler(
     { getAlarm, setAlarm, deleteAlarm: vi.fn(async () => {}) },
@@ -331,7 +337,7 @@ function buildQueue(
     prepareManagedMcp,
     reportManagedMcpWarnings,
     getPromptAuthorRefusal,
-    getAutofixAuthorRefusal
+    admitAutofixAuthor
   );
 
   return {
@@ -352,7 +358,7 @@ function buildQueue(
     callbackService,
     getProviderAuthenticationError,
     getPromptAuthorRefusal,
-    getAutofixAuthorRefusal,
+    admitAutofixAuthor,
     projectTerminalMessage,
     log,
     setExecutionTimeoutMs(value: number) {
@@ -669,27 +675,56 @@ describe("SessionMessageQueue", () => {
       attemptLimit: 10,
     };
 
-    it("rejects review feedback from anyone but the owner", async () => {
+    it("rejects review feedback the session refuses, and queues nothing", async () => {
       const h = buildQueue();
-      h.getAutofixAuthorRefusal.mockResolvedValue(refusal);
+      h.admitAutofixAuthor.mockResolvedValue({ kind: "refused" });
 
       await expect(h.queue.enqueueAutofix(autofixCommand)).resolves.toEqual({
         kind: "rejected",
         reason: "not_session_owner",
       });
 
-      expect(h.getAutofixAuthorRefusal).toHaveBeenCalledWith("7");
+      expect(h.admitAutofixAuthor).toHaveBeenCalledWith({
+        githubUserId: "7",
+        login: "alice",
+        authorType: "human",
+      });
       expect(h.repository.admitAutofixMessage).not.toHaveBeenCalled();
     });
 
-    it("admits review feedback from the owner's GitHub identity", async () => {
+    it("admits feedback as the session owner's turn, never as their own prompt", async () => {
       const h = buildQueue();
 
       const outcome = await h.queue.enqueueAutofix(autofixCommand);
 
       expect(outcome).not.toEqual(expect.objectContaining({ reason: "not_session_owner" }));
-      expect(h.getAutofixAuthorRefusal).toHaveBeenCalledWith("7");
-      expect(h.repository.admitAutofixMessage).toHaveBeenCalled();
+      expect(h.repository.admitAutofixMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.objectContaining({
+            admittedCanonicalUserId: "owner-1",
+            authorCanonicalUserId: null,
+          }),
+        })
+      );
+    });
+
+    it("passes a review's bot author through for the session to judge", async () => {
+      const h = buildQueue();
+      await h.queue.enqueueAutofix({
+        ...autofixCommand,
+        author: { id: "41898282", login: "open-inspect[bot]" },
+        origin: {
+          kind: "review",
+          authorType: "bot",
+          feedbackUrl: "https://github.com/acme/widgets/pull/42#pullrequestreview-1",
+        },
+      });
+
+      expect(h.admitAutofixAuthor).toHaveBeenCalledWith({
+        githubUserId: "41898282",
+        login: "open-inspect[bot]",
+        authorType: "bot",
+      });
     });
   });
 

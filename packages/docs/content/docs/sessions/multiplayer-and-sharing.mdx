@@ -46,7 +46,7 @@ Each way into a session reports it the same way:
 - The web app shows the composer, the stop button, Archive, and the terminal and editor controls disabled, with that message as the reason. The session stays readable.
 - A Slack or Linear follow-up from anyone else gets that message in the thread. A Slack reply that would steer an automation's run is refused and then evaluated as a new trigger, which runs as the automation's owner.
 - `oi send`, the MCP server's `send_prompt`, and the API answer `403` with the reason code `not_session_owner` and the same message. Sandbox access and tunnel URLs, stopping, and archiving answer the same way.
-- GitHub review feedback steers a pull request's session through Autofix only when the reviewer's linked GitHub account is the session's owner, or a member of the owning team on a team-owned automation's run. Other people's feedback is skipped, and the GitHub App replies on the pull request that only the person who started the session can steer it. A bot's review is skipped without a reply.
+- Autofix steers a pull request's session as its owner, so it acts on two kinds of feedback: the owner's own, through their linked GitHub account (on a team-owned automation's run, any member of the owning team's), and reviews from the deployment's own Open Inspect App. Other people's feedback is skipped, and the GitHub App replies on the pull request that only the person who started the session can steer it. A third-party bot's review is skipped without a reply, even when the bot is allowed in the Autofix settings.
 
 To build on someone else's work, start your own session.
 

@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import type { EffectiveAuthorization } from "@open-inspect/shared/rbac";
-import type { AutomationRow, ContinuableRunRow, HeldPromptRow } from "../db/automation-store";
+import type {
+  AutomationInvocationRow,
+  AutomationRow,
+  ContinuableRunRow,
+  HeldPromptRow,
+} from "../db/automation-store";
+import { AutomationModelProviderAuthStore } from "../db/automation-model-provider-auth";
+import { SessionIndexStore, type SessionEntry } from "../db/session-index";
 import type { SqlDatabase } from "../db/sql-database";
 import { TeamMembershipStore } from "../db/team-memberships";
 import { createLogger } from "../logger";
@@ -58,6 +65,20 @@ const run: ContinuableRunRow = {
   last_activity_at: 1_000,
   has_held_prompts: 0,
 };
+const invocation: AutomationInvocationRow = {
+  id: run.invocation_id,
+  automation_id: automation.id,
+  source: "event",
+  actor_kind: "person",
+  scheduled_at: null,
+  trigger_key: "slack:thread",
+  concurrency_key: "thread",
+  trigger_metadata: null,
+  skip_reason: null,
+  failure_counted_at: null,
+  created_at: 0,
+  updated_at: 0,
+};
 const authorization: EffectiveAuthorization = {
   userId: "user-1",
   suspendedAt: null,
@@ -85,6 +106,7 @@ function harness() {
       deleteHeldPrompt: vi.fn<Store["deleteHeldPrompt"]>().mockResolvedValue(undefined),
       deleteHeldPromptsForRun: vi.fn<Store["deleteHeldPromptsForRun"]>().mockResolvedValue(0),
       getHeldPrompts: vi.fn<Store["getHeldPrompts"]>().mockResolvedValue([]),
+      getInvocationById: vi.fn<Store["getInvocationById"]>().mockResolvedValue(invocation),
       getLatestContinuableRun: vi.fn<Store["getLatestContinuableRun"]>().mockResolvedValue(run),
       getRunsWithDueHeldPrompts: vi.fn<Store["getRunsWithDueHeldPrompts"]>().mockResolvedValue([]),
       getSessionRunsForContinuityKey: vi
@@ -234,8 +256,13 @@ describe("SessionContinuityService dependencies", () => {
   });
 
   describe("a follow-up for a launching run from someone other than its owner", () => {
-    function steer(actorUserId: string, row: AutomationRow) {
+    function steer(
+      actorUserId: string,
+      row: AutomationRow,
+      setup?: (deps: ReturnType<typeof harness>["deps"]) => void
+    ) {
       const { deps, service } = harness();
+      setup?.(deps);
       const actor = {
         userId: actorUserId,
         authorId: `slack:${actorUserId}`,
@@ -271,18 +298,108 @@ describe("SessionContinuityService dependencies", () => {
       const listForUser = vi
         .spyOn(TeamMembershipStore.prototype, "listForUser")
         .mockResolvedValue(new Map([["team-1", "member"]]));
+      const pins = vi
+        .spyOn(AutomationModelProviderAuthStore.prototype, "list")
+        .mockResolvedValue([]);
       const { deps, outcome } = steer("user-2", { ...automation, owner_team_id: "team-1" });
 
       await expect(outcome).resolves.toMatchObject({ kind: "steered" });
       expect(listForUser).toHaveBeenCalledWith("user-2");
       expect(deps.store.holdPromptForLaunchingRun).toHaveBeenCalledOnce();
       listForUser.mockRestore();
+      pins.mockRestore();
+    });
+
+    it("is refused for a team member when the team's automation is pinned to a subscription", async () => {
+      const listForUser = vi.spyOn(TeamMembershipStore.prototype, "listForUser");
+      const pins = vi.spyOn(AutomationModelProviderAuthStore.prototype, "list").mockResolvedValue([
+        {
+          automation_id: automation.id,
+          provider: "openai",
+          auth_mode: "provider_account",
+          provider_account_id: "account-1",
+          created_at: 0,
+          updated_at: 0,
+        },
+      ]);
+      const { deps, outcome } = steer("user-2", { ...automation, owner_team_id: "team-1" });
+
+      await expect(outcome).resolves.toMatchObject({ kind: "refused", code: "not_session_owner" });
+      expect(listForUser).not.toHaveBeenCalled();
+      expect(deps.store.holdPromptForLaunchingRun).not.toHaveBeenCalled();
+      listForUser.mockRestore();
+      pins.mockRestore();
+    });
+
+    describe("on a run someone other than the owner fired by hand", () => {
+      const manual = { ...invocation, source: "manual" as const, concurrency_key: null };
+      const triggered = { ...run, session_id: "session-1" };
+
+      function withSessionOf(userId: string | null) {
+        return vi.spyOn(SessionIndexStore.prototype, "get").mockResolvedValue(
+          userId === null
+            ? null
+            : ({
+                id: "session-1",
+                userId,
+                ownerTeamId: null,
+                automationId: automation.id,
+                providerAccountBound: false,
+              } as SessionEntry)
+        );
+      }
+
+      it("is held for the person who fired it, whose session it is", async () => {
+        const get = withSessionOf("user-2");
+        const { deps, outcome } = steer("user-2", automation, (deps) => {
+          deps.store.getLatestContinuableRun.mockResolvedValue(triggered);
+          deps.store.getInvocationById.mockResolvedValue(manual);
+        });
+
+        await expect(outcome).resolves.toMatchObject({ kind: "steered" });
+        expect(get).toHaveBeenCalledWith("session-1");
+        expect(deps.store.holdPromptForLaunchingRun).toHaveBeenCalledOnce();
+        get.mockRestore();
+      });
+
+      it("is refused for the automation's owner, whose session it is not", async () => {
+        const get = withSessionOf("user-2");
+        const { deps, outcome } = steer("user-1", automation, (deps) => {
+          deps.store.getLatestContinuableRun.mockResolvedValue(triggered);
+          deps.store.getInvocationById.mockResolvedValue(manual);
+        });
+
+        await expect(outcome).resolves.toMatchObject({
+          kind: "refused",
+          code: "not_session_owner",
+        });
+        expect(deps.store.holdPromptForLaunchingRun).not.toHaveBeenCalled();
+        get.mockRestore();
+      });
+
+      it("is refused before its session exists, since who fired it is not yet recorded", async () => {
+        const get = withSessionOf(null);
+        const { deps, outcome } = steer("user-1", automation, (deps) => {
+          deps.store.getLatestContinuableRun.mockResolvedValue(triggered);
+          deps.store.getInvocationById.mockResolvedValue(manual);
+        });
+
+        await expect(outcome).resolves.toMatchObject({
+          kind: "refused",
+          code: "not_session_owner",
+        });
+        expect(deps.store.holdPromptForLaunchingRun).not.toHaveBeenCalled();
+        get.mockRestore();
+      });
     });
 
     it("is refused for someone outside the team that owns the automation", async () => {
       const listForUser = vi
         .spyOn(TeamMembershipStore.prototype, "listForUser")
         .mockResolvedValue(new Map([["team-2", "member"]]));
+      const pins = vi
+        .spyOn(AutomationModelProviderAuthStore.prototype, "list")
+        .mockResolvedValue([]);
       const { deps, outcome } = steer("user-2", { ...automation, owner_team_id: "team-1" });
 
       await expect(outcome).resolves.toMatchObject({
@@ -291,6 +408,7 @@ describe("SessionContinuityService dependencies", () => {
       });
       expect(deps.store.holdPromptForLaunchingRun).not.toHaveBeenCalled();
       listForUser.mockRestore();
+      pins.mockRestore();
     });
   });
 });

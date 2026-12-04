@@ -231,6 +231,7 @@ describe("handlePromptChild", () => {
     vi.spyOn(SessionIndexStore.prototype, "get")
       .mockResolvedValueOnce({
         id: "child",
+        userId: "owner-1",
         parentSessionId: "parent",
         status: "completed",
         ownerTeamId: null,
@@ -238,6 +239,7 @@ describe("handlePromptChild", () => {
       } as never)
       .mockResolvedValueOnce({
         id: "parent",
+        userId: "owner-1",
         repoOwner: "acme",
         repoName: "repo",
         environmentId: "env-1",
@@ -279,12 +281,13 @@ describe("handlePromptChild", () => {
     vi.spyOn(SessionIndexStore.prototype, "get")
       .mockResolvedValueOnce({
         id: "child",
+        userId: "owner-1",
         parentSessionId: "parent",
         status: "active",
         ownerTeamId: null,
         visibility: "workspace",
       } as never)
-      .mockResolvedValueOnce({ id: "parent", ownerTeamId: null } as never);
+      .mockResolvedValueOnce({ id: "parent", userId: "owner-1", ownerTeamId: null } as never);
     const reserve = vi.spyOn(SessionIndexStore.prototype, "acquireChildAdmissionLease");
     const childResponse = Response.json({ messageId: "message-1", status: "queued" });
     const fetch = vi.fn<SessionRuntimeClient["fetch"]>(async () => childResponse);
@@ -311,12 +314,13 @@ describe("handlePromptChild", () => {
     vi.spyOn(SessionIndexStore.prototype, "get")
       .mockResolvedValueOnce({
         id: "child",
+        userId: "owner-1",
         parentSessionId: "parent",
         status: "active",
         ownerTeamId: null,
         visibility: "workspace",
       } as never)
-      .mockResolvedValueOnce({ id: "parent", ownerTeamId: null } as never);
+      .mockResolvedValueOnce({ id: "parent", userId: "owner-1", ownerTeamId: null } as never);
     vi.spyOn(SessionIndexStore.prototype, "touchUpdatedAt").mockResolvedValue(true);
     const childResponse = new Response("[]", {
       status: 200,
@@ -345,12 +349,13 @@ describe("handlePromptChild", () => {
     vi.spyOn(SessionIndexStore.prototype, "get")
       .mockResolvedValueOnce({
         id: "child",
+        userId: "owner-1",
         parentSessionId: "parent",
         status: "active",
         ownerTeamId: null,
         visibility: "workspace",
       } as never)
-      .mockResolvedValueOnce({ id: "parent", ownerTeamId: null } as never);
+      .mockResolvedValueOnce({ id: "parent", userId: "owner-1", ownerTeamId: null } as never);
     const promptAuthor = {
       userId: "slack:U2",
       canonicalUserId: "canonical-2",
@@ -399,12 +404,13 @@ describe("handlePromptChild", () => {
     vi.spyOn(SessionIndexStore.prototype, "get")
       .mockResolvedValueOnce({
         id: "child",
+        userId: "owner-1",
         parentSessionId: "parent",
         status: "failed",
         ownerTeamId: null,
         visibility: "workspace",
       } as never)
-      .mockResolvedValueOnce({ id: "parent", ownerTeamId: null } as never);
+      .mockResolvedValueOnce({ id: "parent", userId: "owner-1", ownerTeamId: null } as never);
     vi.mocked(resolveSandboxSettings).mockResolvedValue({ maxConcurrentChildSessions: 1 });
     vi.spyOn(SessionIndexStore.prototype, "acquireChildAdmissionLease").mockResolvedValue(null);
     const fetch = vi.fn<SessionRuntimeClient["fetch"]>();
@@ -430,12 +436,13 @@ describe("handlePromptChild", () => {
     vi.spyOn(SessionIndexStore.prototype, "get")
       .mockResolvedValueOnce({
         id: "child",
+        userId: "owner-1",
         parentSessionId: "parent",
         status: "completed",
         ownerTeamId: null,
         visibility: "workspace",
       } as never)
-      .mockResolvedValueOnce({ id: "parent", ownerTeamId: null } as never);
+      .mockResolvedValueOnce({ id: "parent", userId: "owner-1", ownerTeamId: null } as never);
     vi.mocked(resolveSandboxSettings).mockResolvedValue({ maxConcurrentChildSessions: 2 });
     const lease = { token: "lease-1", childSessionId: "child", expiresAt: Date.now() + 60_000 };
     vi.spyOn(SessionIndexStore.prototype, "acquireChildAdmissionLease").mockResolvedValue(lease);
@@ -466,12 +473,13 @@ describe("handlePromptChild", () => {
     vi.spyOn(SessionIndexStore.prototype, "get")
       .mockResolvedValueOnce({
         id: "child",
+        userId: "owner-1",
         parentSessionId: "parent",
         status: "completed",
         ownerTeamId: null,
         visibility: "workspace",
       } as never)
-      .mockResolvedValueOnce({ id: "parent", ownerTeamId: null } as never);
+      .mockResolvedValueOnce({ id: "parent", userId: "owner-1", ownerTeamId: null } as never);
     vi.mocked(resolveSandboxSettings).mockResolvedValue({ maxConcurrentChildSessions: 2 });
     const lease = { token: "lease-1", childSessionId: "child", expiresAt: Date.now() + 60_000 };
     vi.spyOn(SessionIndexStore.prototype, "acquireChildAdmissionLease").mockResolvedValue(lease);
@@ -507,7 +515,7 @@ describe("handleCancelChild", () => {
   it("attempts every descendant and aggregates non-conflict failures", async () => {
     vi.spyOn(SessionIndexStore.prototype, "isChildOf").mockResolvedValue(true);
     vi.spyOn(SessionIndexStore.prototype, "get").mockImplementation(
-      async (id) => ({ id, ownerTeamId: null, visibility: "workspace" }) as never
+      async (id) => ({ id, userId: "owner-1", ownerTeamId: null, visibility: "workspace" }) as never
     );
     vi.spyOn(SessionIndexStore.prototype, "listActiveDescendantIds").mockResolvedValue([
       "deep-failure",
@@ -546,6 +554,76 @@ describe("handleCancelChild", () => {
     await expect(response.json()).resolves.toEqual({
       error: "Nested tasks could not be cancelled: deep-failure, shallow-failure",
       cancelledDescendantIds: ["later-success"],
+    });
+  });
+  describe("from the parent's sandbox", () => {
+    const cancelMatch = routeMatch(
+      "/sessions/parent/children/child/cancel",
+      "/sessions/:id/children/:childId/cancel"
+    );
+
+    async function cancelAs(
+      child: Record<string, unknown>,
+      parent: Record<string, unknown> = { userId: "owner-1", ownerTeamId: null }
+    ) {
+      vi.spyOn(SessionIndexStore.prototype, "isChildOf").mockResolvedValue(true);
+      vi.spyOn(SessionIndexStore.prototype, "get").mockImplementation(
+        async (id) =>
+          (id === "parent"
+            ? { id, visibility: "workspace", ...parent }
+            : { id, visibility: "workspace", ...child }) as never
+      );
+      vi.spyOn(SessionIndexStore.prototype, "listActiveDescendantIds").mockResolvedValue([]);
+      const fetch = vi.fn<SessionRuntimeClient["fetch"]>(async () =>
+        Response.json({ status: "cancelled" })
+      );
+      const response = await handleCancelChild(
+        new Request("https://test.local/sessions/parent/children/child/cancel", {
+          method: "POST",
+        }),
+        {} as Env,
+        cancelMatch,
+        sandboxRouteContext(fetch)
+      );
+      return { response, fetch };
+    }
+
+    it("cancels a child of the same owner", async () => {
+      const { response, fetch } = await cancelAs({ userId: "owner-1", ownerTeamId: null });
+      expect(response.status).toBe(200);
+      expect(fetch).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ["someone else's", { userId: "someone-else", ownerTeamId: null }],
+      ["an ownerless", { userId: null, ownerTeamId: null }],
+    ])("never cancels %s workspace child", async (_label, child) => {
+      const { response, fetch } = await cancelAs(child);
+      expect(response.status).toBe(404);
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it("never cancels a teammate's child of a team session that is no automation's run", async () => {
+      const { response, fetch } = await cancelAs(
+        { userId: "teammate", ownerTeamId: "team-1", automationId: null },
+        { userId: "owner-1", ownerTeamId: "team-1" }
+      );
+      expect(response.status).toBe(404);
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it("never cancels a teammate's child of a team automation's run bound to an account", async () => {
+      const { response, fetch } = await cancelAs(
+        {
+          userId: "teammate",
+          ownerTeamId: "team-1",
+          automationId: "automation-1",
+          providerAccountBound: true,
+        },
+        { userId: "owner-1", ownerTeamId: "team-1" }
+      );
+      expect(response.status).toBe(404);
+      expect(fetch).not.toHaveBeenCalled();
     });
   });
 });

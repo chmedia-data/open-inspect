@@ -15,6 +15,7 @@ const mockSessionIndexStore = {
   listInboxSnapshot: vi.fn(),
   delete: vi.fn(),
   updateReadState: vi.fn(),
+  listProviderAccountBound: vi.fn(async () => new Set<string>()),
 };
 
 vi.mock("../db/session-index", () => ({

@@ -15,6 +15,7 @@ import {
 import { z } from "zod";
 import { UserStore } from "../db/user-store";
 import { SessionIndexStore } from "../db/session-index";
+import { sessionAccessFields } from "../authorization/session-access-fields";
 import {
   SESSION_OWNER_ONLY_REASON,
   checkSessionAccess,
@@ -218,9 +219,8 @@ async function handleSessionSnapshot(
     (await new SessionCollaboratorStore(ctx.db).listUserIds(sessionId));
   const accessRow = {
     ...row,
-    ownerUserId: row.userId ?? null,
+    ...sessionAccessFields(row),
     collaboratorIds: collaborators,
-    automationId: row.automationId ?? null,
   };
   const capabilities = effectiveSessionCapabilities(
     viewer,
@@ -390,9 +390,8 @@ sessionRuntimeProxyRoutes.post(
   "/sessions/:id/stop",
   admit({
     ...GITHUB_USER_OR_SERVICE_ROUTE,
-    authorization: requireSession("lifecycle", {
-      actorlessGrants: [{ service: "linear-bot" }],
-    }),
+    // Stopping is interaction, so it is the owner's alone: a bot always stops as its actor.
+    authorization: requireSession("lifecycle"),
     // Lets a token stop the work it started; the grant must hold sessions.lifecycle.
     personalAccessTokens: "accept",
   }),

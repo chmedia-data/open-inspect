@@ -259,6 +259,42 @@ describe("AutofixService", () => {
       );
     });
 
+    it("is skipped silently for a third-party bot's review the session refuses", async () => {
+      const h = buildService();
+      h.settings.resolve.mockResolvedValueOnce({
+        enabledRepos: null,
+        autofix: {
+          ...GITHUB_AUTOFIX_DEFAULTS,
+          enabled: true,
+          allowedReviewBots: ["coderabbitai[bot]"],
+        },
+      });
+      h.github.getPullRequestFeedback.mockResolvedValueOnce({
+        kind: "review",
+        id: "5678",
+        body: "Please address this.",
+        url: "https://github.com/acme/widgets/pull/42#pullrequestreview-5678",
+        state: "CHANGES_REQUESTED",
+        author: { id: "8", login: "coderabbitai[bot]", type: "Bot" },
+        comments: [],
+      });
+      h.sessions.fetch.mockResolvedValueOnce(notOwner());
+
+      await expect(
+        h.service.process({
+          version: 1,
+          eventType: "pull_request_review",
+          action: "submitted",
+          deliveryId: "delivery-3",
+          providerObject: { kind: "review", id: "5678" },
+          repository: { id: "99", owner: "acme", name: "widgets" },
+          pullRequestNumber: 42,
+          receivedAt: "2026-07-30T05:00:00.000Z",
+        })
+      ).resolves.toMatchObject({ decision: "skipped", reason: "not_session_owner" });
+      expect(h.github.createPullRequestComment).not.toHaveBeenCalled();
+    });
+
     it("does not comment again on a redelivery that lost the skip transition", async () => {
       const h = buildService();
       h.sessions.fetch.mockResolvedValueOnce(notOwner());

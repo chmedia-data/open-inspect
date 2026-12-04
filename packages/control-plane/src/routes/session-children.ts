@@ -1,4 +1,5 @@
 import { parseBody } from "./body";
+import { sessionAccessFields } from "../authorization/session-access-fields";
 import { Hono } from "hono";
 import { admit } from "../routing/admit";
 import type { ControlPlaneHonoEnv } from "../routing/hono-env";
@@ -18,7 +19,12 @@ import {
 import { SessionCollaboratorStore } from "../db/session-collaborators";
 import { TeamMembershipStore } from "../db/team-memberships";
 import { AuthorizationError, AuthorizationService } from "../authorization/service";
-import { checkSessionAccess, type SessionAction, type SessionViewer } from "@open-inspect/shared";
+import {
+  checkSessionAccess,
+  sharesTeamInteraction,
+  type SessionAction,
+  type SessionViewer,
+} from "@open-inspect/shared";
 import {
   evaluateSessionAdmission,
   teamsEnforcementMode,
@@ -44,6 +50,15 @@ import { type SessionRouteContext, dispatchSession } from "./session-route";
 
 const logger = createLogger("router:session-children");
 
+function sameInteractionOwner(parent: SessionEntry, child: SessionEntry): boolean {
+  if (child.userId != null && child.userId === parent.userId) return true;
+  return (
+    child.ownerTeamId !== null &&
+    child.ownerTeamId === parent.ownerTeamId &&
+    sharesTeamInteraction({ ...sessionAccessFields(child), ownerTeamId: child.ownerTeamId })
+  );
+}
+
 function sandboxChildAccess(
   ctx: SessionRouteContext,
   parent: SessionEntry,
@@ -53,6 +68,9 @@ function sandboxChildAccess(
   return async (child: SessionEntry, action: SessionAction): Promise<boolean> => {
     if (ctx.principal?.kind !== "sandbox" || ctx.principal.sessionId !== parent.id) return false;
     if (child.ownerTeamId !== parent.ownerTeamId) return false;
+    // A parent's sandbox interacts only with a child that is its owner's too, or that is a run of
+    // the same team's automation shared with that team; reading is wider.
+    if (action !== "read" && !sameInteractionOwner(parent, child)) return false;
     // Non-read actions on team-owned children are checked as the active prompt author: current
     // membership, and the child must be theirs or a run of the team's automation.
     if (
@@ -105,11 +123,10 @@ function sandboxChildAccess(
       viewer,
       {
         id: child.id,
-        ownerUserId: child.userId ?? null,
+        ...sessionAccessFields(child),
         ownerTeamId: child.ownerTeamId,
         visibility: child.visibility,
         collaboratorIds,
-        automationId: child.automationId ?? null,
       },
       action
     ).allowed;

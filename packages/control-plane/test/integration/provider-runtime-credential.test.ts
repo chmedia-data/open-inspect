@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createExecutionContext, env } from "cloudflare:test";
 import { ProviderCredentialStore } from "../../src/db/provider-account-credentials";
 import { ModelProviderAccountStore } from "../../src/db/model-provider-accounts";
+import { TeamStore } from "../../src/db/teams";
 import { cleanD1Tables } from "./cleanup";
 import {
   initNamedSession,
@@ -141,6 +142,35 @@ describe("stored provider secret delivery", () => {
 
     expect(response.status).toBe(403);
     expect(await response.text()).not.toContain("sk-ant-oat01");
+  });
+
+  it("refuses a team automation's session even when its creator owns the bound account", async () => {
+    const now = Date.now();
+    await seedAnthropicAccount(now);
+    const sessionName = `issuance-team-automation-${now}`;
+    const { stub } = await initNamedSession(sessionName, {
+      userId: PROVIDER_ACCOUNT_OWNER_ID,
+      providerAuth: anthropicSessionAuth(),
+    });
+    await seedSandboxAuth(stub, { authToken: "sandbox-token", sandboxId: "sandbox-1" });
+    // A run of this kind predates the rule; the migration removes such runs, so seed it directly.
+    const team = await new TeamStore(env.DB).create({
+      slug: `broker-${now}`,
+      name: "Broker",
+      joinPolicy: "invite_only",
+    });
+    await env.DB.prepare(
+      "UPDATE sessions SET owner_team_id = ?, automation_id = 'automation-team' WHERE id = ?"
+    )
+      .bind(team.id, sessionName)
+      .run();
+
+    const response = await fetchRuntimeCredential(sessionName, "sandbox-token", "sandbox-1");
+
+    expect(response.status).toBe(403);
+    const body = await response.text();
+    expect(body).toContain("runs on API keys only");
+    expect(body).not.toContain("sk-ant-oat01");
   });
 
   it("refuses a caller that names another sandbox", async () => {

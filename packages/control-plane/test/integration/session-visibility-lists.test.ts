@@ -183,6 +183,7 @@ describe("cross-reader D1 session visibility", () => {
           visibility: "private",
           collaboratorIds: [],
           automationId: null,
+          providerAccountBound: false,
         },
         "read"
       )

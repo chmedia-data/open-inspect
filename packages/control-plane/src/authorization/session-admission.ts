@@ -13,6 +13,7 @@ import type { PermissionId } from "@open-inspect/shared/rbac";
 import type { TeamRole } from "@open-inspect/shared/types/teams";
 import { SessionCollaboratorStore } from "../db/session-collaborators";
 import { SessionIndexStore } from "../db/session-index";
+import { sessionAccessFields } from "./session-access-fields";
 import { TeamMembershipStore } from "../db/team-memberships";
 import type { RequestContext } from "../http/request-context";
 import type { Env } from "../types";
@@ -107,9 +108,8 @@ export async function evaluateSessionAdmission(
     const admission = {
       row: {
         ...row,
-        ownerUserId: row.userId ?? null,
+        ...sessionAccessFields(row),
         collaboratorIds: [],
-        automationId: row.automationId ?? null,
       },
       viewer: viewerFromContext(ctx, new Map()),
     };
@@ -123,11 +123,13 @@ export async function evaluateSessionAdmission(
     reason: SESSION_OWNER_ONLY_REASON,
     message: await sessionOwnerOnlyRefusalMessage(ctx.db, accessRow),
   });
-  // The legacy path reports a missing permission first, as the route's `permission_required`;
-  // interaction is still the owner's alone once the permission is held.
+  // Interaction is the owner's alone whatever legacy permission the viewer holds. A route slot
+  // reports a missing permission first, as the route's `permission_required`; a body-ID batch or
+  // internal caller (slot null) checks no legacy permission afterwards, so it applies the owner
+  // rule regardless.
   const legacyOwnerGate = (viewer: SessionViewer, accessRow: SessionAccessRow) =>
     viewer.kind === "user" &&
-    viewer.permissions.includes(legacyPermissionForAction(action)) &&
+    (slot === null || viewer.permissions.includes(legacyPermissionForAction(action))) &&
     sessionInteractionDenial(viewer, accessRow, action) !== null;
 
   if (mode === "off" && !resolverDecides(mode, row, action)) {
@@ -135,9 +137,8 @@ export async function evaluateSessionAdmission(
     // automation's run never takes this path: its non-read actions always use the resolver.
     const accessRow = {
       ...row,
-      ownerUserId: row.userId ?? null,
+      ...sessionAccessFields(row),
       collaboratorIds: [],
-      automationId: row.automationId ?? null,
     };
     if (ctx.authorization && legacyOwnerGate(viewerFromContext(ctx, new Map()), accessRow)) {
       return ownerOnly(accessRow);
@@ -154,9 +155,8 @@ export async function evaluateSessionAdmission(
   const viewer = viewerFromContext(ctx, memberships);
   const accessRow = {
     ...row,
-    ownerUserId: row.userId ?? null,
+    ...sessionAccessFields(row),
     collaboratorIds: await new SessionCollaboratorStore(ctx.db).listUserIds(sessionId),
-    automationId: row.automationId ?? null,
   };
   if (slot === "session") ctx.sessionAdmission = { row: accessRow, viewer };
   if (slot === "child") ctx.childSessionAdmission = { row: accessRow, viewer };

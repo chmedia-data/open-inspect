@@ -57,6 +57,7 @@ describe("teams enforcement", () => {
         visibility: "workspace",
         collaboratorIds: [],
         automationId: null,
+        providerAccountBound: false,
       };
       for (const roleKey of ["member", "administrator", "owner"] as const) {
         const viewer: SessionViewer = {

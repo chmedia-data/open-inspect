@@ -41,7 +41,18 @@ export const sessionRowSchema = z.object({
   environment_id: z.string().nullable(),
   created_at: z.number(),
   updated_at: z.number(),
+  /** Read only by single-session lookups (see `SESSION_PROVIDER_ACCOUNT_BOUND_SQL`). */
+  provider_account_bound: z.number().optional(),
 });
+
+/**
+ * Whether any provider of the session in scope as `sessions` is bound to a subscription account,
+ * as 0 or 1. Selected next to `sessions.*` where access control reads the row.
+ */
+export const SESSION_PROVIDER_ACCOUNT_BOUND_SQL = `EXISTS (
+  SELECT 1 FROM session_model_provider_auth AS bound_auth
+  WHERE bound_auth.session_id = sessions.id AND bound_auth.auth_mode = 'provider_account'
+) AS provider_account_bound`;
 
 export type SessionRow = z.infer<typeof sessionRowSchema>;
 
@@ -84,5 +95,8 @@ export function toSessionFields(row: SessionRow) {
     environmentId: row.environment_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    ...(row.provider_account_bound === undefined
+      ? {}
+      : { providerAccountBound: row.provider_account_bound === 1 }),
   };
 }

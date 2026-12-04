@@ -1,5 +1,5 @@
 import {
-  isTeamAutomationSession,
+  sharesTeamInteraction,
   SESSION_OWNER_ONLY_REASON,
   sessionOwnerOnlyMessage,
   type SessionAccessRow,
@@ -13,9 +13,12 @@ import type { SqlDatabase } from "../db/sql-database";
  */
 export async function sessionOwnerOnlyRefusalMessage(
   db: SqlDatabase,
-  row: Pick<SessionAccessRow, "ownerUserId" | "ownerTeamId" | "automationId">
+  row: Pick<
+    SessionAccessRow,
+    "ownerUserId" | "ownerTeamId" | "automationId" | "providerAccountBound"
+  >
 ): Promise<string> {
-  const teamAutomation = isTeamAutomationSession(row);
+  const teamAutomation = sharesTeamInteraction(row);
   if (teamAutomation || row.ownerUserId === null) {
     return sessionOwnerOnlyMessage({ ownerDisplayName: null, teamAutomation });
   }

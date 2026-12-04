@@ -3642,6 +3642,17 @@ describe("Scheduler", () => {
       });
 
       describe("while the run launches", () => {
+        beforeEach(() => {
+          // A webhook fired the run, so it executes as the automation's owner.
+          mockStore.getInvocationById.mockResolvedValue({ id: "inv-card", source: "event" });
+          mockSessionStoreGet.mockReset().mockResolvedValue({
+            userId: sampleWebhookAutomation.user_id,
+            ownerTeamId: null,
+            automationId: sampleWebhookAutomation.id,
+            providerAccountBound: false,
+          });
+        });
+
         const heldRow = (prompt: Record<string, unknown>) => ({
           id: "held-1",
           run_id: "run-1",

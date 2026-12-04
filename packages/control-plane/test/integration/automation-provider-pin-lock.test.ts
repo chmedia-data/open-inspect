@@ -262,3 +262,78 @@ describe("resuming a pinned automation", () => {
     );
   });
 });
+
+describe("regenerating a pinned automation's webhook key or Sentry secret", () => {
+  async function saveTriggeredAutomation(
+    id: string,
+    triggerType: "webhook" | "sentry",
+    pinnedAccountId?: string
+  ) {
+    await env.DB.prepare(
+      `INSERT INTO automations
+         (id, name, instructions, model, created_by, user_id, trigger_type, trigger_auth_data,
+          created_at, updated_at)
+       VALUES (?, ?, 'Run tests', 'anthropic/claude-sonnet-4-6', ?, ?, ?, 'original-secret', 1, 1)`
+    )
+      .bind(id, id, OWNER, OWNER, triggerType)
+      .run();
+    if (!pinnedAccountId) return;
+    await env.DB.prepare(
+      `INSERT INTO automation_model_provider_auth
+         (automation_id, provider, auth_mode, provider_account_id, created_at, updated_at)
+       VALUES (?, 'openai', 'provider_account', ?, 1, 1)`
+    )
+      .bind(id, pinnedAccountId)
+      .run();
+  }
+
+  async function storedSecret(id: string) {
+    return (await new AutomationStore(env.DB).getById(id))?.trigger_auth_data;
+  }
+
+  it("refuses an administrator a new webhook key and keeps the old one", async () => {
+    await saveTriggeredAutomation("auto-webhook", "webhook", OWNER_ACCOUNT);
+
+    await expectRefusal(
+      await asUser(ADMIN, "/automations/auto-webhook/regenerate-key", { method: "POST" }),
+      403,
+      "automation_owner_locked"
+    );
+    expect(await storedSecret("auto-webhook")).toBe("original-secret");
+  });
+
+  it("refuses an administrator a new Sentry secret and keeps the old one", async () => {
+    await saveTriggeredAutomation("auto-sentry", "sentry", OWNER_ACCOUNT);
+
+    await expectRefusal(
+      await asUser(ADMIN, "/automations/auto-sentry/regenerate-key", {
+        method: "POST",
+        body: { sentryClientSecret: "new-sentry-client-secret" },
+      }),
+      403,
+      "automation_owner_locked"
+    );
+    expect(await storedSecret("auto-sentry")).toBe("original-secret");
+  });
+
+  it("lets the owner regenerate a pinned automation's key", async () => {
+    await saveTriggeredAutomation("auto-webhook", "webhook", OWNER_ACCOUNT);
+
+    const response = await asUser(OWNER, "/automations/auto-webhook/regenerate-key", {
+      method: "POST",
+    });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ webhookApiKey: expect.any(String) });
+    expect(await storedSecret("auto-webhook")).not.toBe("original-secret");
+  });
+
+  it("lets an administrator regenerate an unpinned automation's key", async () => {
+    await saveTriggeredAutomation("auto-plain-webhook", "webhook");
+
+    expect(
+      (await asUser(ADMIN, "/automations/auto-plain-webhook/regenerate-key", { method: "POST" }))
+        .status
+    ).toBe(200);
+    expect(await storedSecret("auto-plain-webhook")).not.toBe("original-secret");
+  });
+});

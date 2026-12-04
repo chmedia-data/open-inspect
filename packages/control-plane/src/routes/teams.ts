@@ -25,6 +25,7 @@ import {
   viewerFromContext,
 } from "../authorization/session-admission";
 import { SessionIndexStore } from "../db/session-index";
+import { sessionAccessFields } from "../authorization/session-access-fields";
 import { SessionCollaboratorStore } from "../db/session-collaborators";
 import { encodeSessionInboxCursor, parseSessionInboxCursor } from "../db/session-inbox-cursor";
 import type { ScopedInboxSession, ListSessionInboxResult } from "../db/session-inbox-store";
@@ -245,10 +246,13 @@ async function teamSessions(
   const sessions = Object.values(pages).flatMap(({ items }) =>
     items.flatMap(({ rootSession, descendantSessions }) => [rootSession, ...descendantSessions])
   );
-  const collaborators = await new SessionCollaboratorStore(ctx.db).listForSessions(
-    sessions.map((row) => row.id),
-    { privateOnly: true }
-  );
+  const [collaborators, bound] = await Promise.all([
+    new SessionCollaboratorStore(ctx.db).listForSessions(
+      sessions.map((row) => row.id),
+      { privateOnly: true }
+    ),
+    store.listProviderAccountBound(sessions.map((row) => row.id)),
+  ]);
   const sessionIds = new Set(sessions.map((row) => row.id));
   const decorate = (row: ScopedInboxSession) => ({
     ...row,
@@ -260,11 +264,10 @@ async function teamSessions(
       sessionViewer,
       {
         id: row.id,
-        ownerUserId: row.userId,
+        ...sessionAccessFields(row, bound.has(row.id)),
         ownerTeamId: row.ownerTeamId,
         visibility: row.visibility,
         collaboratorIds: collaborators.get(row.id) ?? [],
-        automationId: row.automationId ?? null,
       },
       mode
     ),

@@ -107,7 +107,7 @@ async function readySession(openai: "provider_account" | "api_key" = "api_key") 
     JSON.stringify({ "3000": "https://app.example.test" }),
     "owner-sandbox"
   );
-  return sessionName;
+  return { sessionName, stub };
 }
 
 async function expectReadOnly(sessionName: string, as: Caller, mode: Mode, reason: string) {
@@ -129,7 +129,7 @@ describe("interaction with a session is its owner's", () => {
   it.each(MODES)(
     "lets everyone else read but refuses every interaction in %s mode, admins included",
     async (mode) => {
-      const sessionName = await readySession();
+      const { sessionName } = await readySession();
 
       for (const as of [MEMBER, ADMIN, WORKSPACE_OWNER]) {
         for (const [name, interact] of Object.entries(INTERACTIONS)) {
@@ -147,7 +147,7 @@ describe("interaction with a session is its owner's", () => {
   );
 
   it.each(MODES)("lets the owner interact in %s mode", async (mode) => {
-    const sessionName = await readySession();
+    const { sessionName } = await readySession();
 
     const access = await INTERACTIONS.sandboxAccess(sessionName, OWNER, mode);
     expect(access.status).toBe(200);
@@ -168,7 +168,7 @@ describe("interaction with a session is its owner's", () => {
   });
 
   it("holds the same rule on a session that runs on the owner's subscription", async () => {
-    const sessionName = await readySession("provider_account");
+    const { sessionName } = await readySession("provider_account");
 
     for (const as of [MEMBER, ADMIN]) {
       expect((await prompt(sessionName, as, "on")).status).toBe(403);
@@ -179,8 +179,8 @@ describe("interaction with a session is its owner's", () => {
   });
 
   describe("on a team-owned automation's run", () => {
-    async function teamRun() {
-      const sessionName = await readySession();
+    async function teamRun(openai: "provider_account" | "api_key" = "api_key") {
+      const { sessionName, stub } = await readySession(openai);
       const team = await new TeamStore(env.DB).create({
         slug: `owners-${crypto.randomUUID()}`,
         name: "Owners",
@@ -194,11 +194,11 @@ describe("interaction with a session is its owner's", () => {
       )
         .bind(team.id, sessionName)
         .run();
-      return sessionName;
+      return { sessionName, stub };
     }
 
     it.each(MODES)("lets a member of the owning team interact in %s mode", async (mode) => {
-      const sessionName = await teamRun();
+      const { sessionName } = await teamRun();
 
       expect((await INTERACTIONS.sandboxAccess(sessionName, MEMBER, mode)).status).toBe(200);
       expect((await INTERACTIONS.tunnelUrls(sessionName, MEMBER, mode)).status).toBe(200);
@@ -211,7 +211,7 @@ describe("interaction with a session is its owner's", () => {
     it.each(MODES)(
       "refuses someone outside the owning team in %s mode, an admin included",
       async (mode) => {
-        const sessionName = await teamRun();
+        const { sessionName } = await teamRun();
 
         for (const as of [ADMIN, WORKSPACE_OWNER]) {
           // Team-owned actions already require membership, so that refusal comes first.
@@ -229,5 +229,48 @@ describe("interaction with a session is its owner's", () => {
         }
       }
     );
+    describe("bound to its owner's subscription account", () => {
+      // Team automations run on API keys only; such a run predates that rule and the migration
+      // removes it. Until then it is its owner's alone, so no teammate rides the owner's seat.
+      it.each(MODES)("refuses a member of the owning team in %s mode", async (mode) => {
+        const { sessionName } = await teamRun("provider_account");
+
+        for (const [name, interact] of Object.entries(INTERACTIONS)) {
+          const refused = await interact(sessionName, MEMBER, mode);
+          expect(refused.status, name).toBe(403);
+          await expect(refused.json()).resolves.toEqual({
+            error: REFUSAL,
+            code: "session_action_denied",
+            reason_code: "not_session_owner",
+          });
+        }
+        await expectReadOnly(sessionName, MEMBER, mode, REFUSAL);
+      });
+
+      it("refuses the member's prompt inside the session too", async () => {
+        const { stub } = await teamRun("provider_account");
+
+        const refused = await stub.fetch("http://internal/internal/prompt", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            content: "Use the owner's seat",
+            authorId: MEMBER.userId,
+            canonicalUserId: MEMBER.userId,
+            source: "web",
+          }),
+        });
+
+        expect(refused.status).toBe(403);
+        await expect(refused.json()).resolves.toMatchObject({ error: REFUSAL });
+        expect(await queryDO(stub, "SELECT id FROM messages")).toEqual([]);
+      });
+
+      it("still lets its owner open the sandbox", async () => {
+        const { sessionName } = await teamRun("provider_account");
+
+        expect((await INTERACTIONS.sandboxAccess(sessionName, OWNER, "on")).status).toBe(200);
+      });
+    });
   });
 });

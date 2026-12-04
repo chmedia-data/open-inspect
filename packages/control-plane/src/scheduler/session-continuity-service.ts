@@ -4,9 +4,12 @@ import { evaluateSessionAdmission } from "../authorization/session-admission";
 import {
   SESSION_OWNER_ONLY_REASON,
   isSessionInteractor,
-  isTeamAutomationSession,
+  sharesTeamInteraction,
 } from "@open-inspect/shared";
 import type { TeamRole } from "@open-inspect/shared/types/teams";
+import { AutomationModelProviderAuthStore } from "../db/automation-model-provider-auth";
+import { SessionIndexStore } from "../db/session-index";
+import { sessionAccessFields } from "../authorization/session-access-fields";
 import { TeamMembershipStore } from "../db/team-memberships";
 import type {
   AutomationRow,
@@ -53,6 +56,7 @@ export interface SessionContinuityServiceDeps {
     | "deleteHeldPrompt"
     | "deleteHeldPromptsForRun"
     | "getHeldPrompts"
+    | "getInvocationById"
     | "getLatestContinuableRun"
     | "getRunsWithDueHeldPrompts"
     | "getSessionRunsForContinuityKey"
@@ -352,7 +356,7 @@ export class SessionContinuityService {
     }
     // The run's session will be its executor's; check now that the actor may steer it, so a
     // reply from anyone else is evaluated as a new trigger rather than held and then dropped.
-    if (!(await this.maySteerRunOf(actor, automation))) {
+    if (!(await this.maySteerRunOf(actor, automation, run))) {
       await policy.releaseDelivery?.();
       return this.notOwner(run, policy, fields);
     }
@@ -474,18 +478,47 @@ export class SessionContinuityService {
     return evaluateSessionAdmission(actor.context, this.deps.env, sessionId, "collaborate", null);
   }
 
-  /** Whether the actor may steer a run of the automation, before its session exists. */
-  private async maySteerRunOf(actor: SteeringActor, automation: AutomationRow): Promise<boolean> {
-    const row = {
-      ownerUserId: automation.user_id,
-      ownerTeamId: automation.owner_team_id,
-      automationId: automation.id,
-    };
+  /** Whether the actor may steer this run, whose session may not exist yet. */
+  private async maySteerRunOf(
+    actor: SteeringActor,
+    automation: AutomationRow,
+    run: ContinuableRunRow
+  ): Promise<boolean> {
+    const row = await this.runInteractionRow(automation, run);
+    if (!row) return false;
     const memberships =
-      isTeamAutomationSession(row) && actor.userId !== automation.user_id
+      sharesTeamInteraction(row) && actor.userId !== row.ownerUserId
         ? await new TeamMembershipStore(this.deps.db).listForUser(actor.userId)
         : new Map<string, TeamRole>();
     return isSessionInteractor(actor.userId, row, memberships);
+  }
+
+  /**
+   * Who the run's session belongs to: its session's own row once it exists. Before that, the run
+   * executes as the automation's owner, except a manual firing, which executes as whoever fired it
+   * and is not recorded until its session exists; then the owner is unknown and null is returned.
+   */
+  private async runInteractionRow(
+    automation: AutomationRow,
+    run: ContinuableRunRow
+  ): Promise<Parameters<typeof isSessionInteractor>[1] | null> {
+    const session = run.session_id
+      ? await new SessionIndexStore(this.deps.db).get(run.session_id)
+      : null;
+    if (session) return { ...sessionAccessFields(session), ownerTeamId: session.ownerTeamId };
+    const invocation = await this.deps.store.getInvocationById(run.invocation_id);
+    if (!invocation || invocation.source === "manual") return null;
+    return {
+      ownerUserId: automation.user_id,
+      ownerTeamId: automation.owner_team_id,
+      automationId: automation.id,
+      // Only a team-owned automation's run is shared with a team, so only its pins matter here.
+      providerAccountBound:
+        automation.owner_team_id !== null &&
+        (await new AutomationModelProviderAuthStore(this.deps.db).list(automation.id)).some(
+          (pin) => pin.auth_mode === "provider_account"
+        ),
+    };
   }
 
   /**

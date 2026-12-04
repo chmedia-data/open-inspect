@@ -139,6 +139,7 @@ describe("handleSpawnChild prompt enqueue handling", () => {
       userId: parentUserId,
       ownerTeamId,
       automationId,
+      providerAccountBound: false,
       visibility,
       repoOwner: context.repoOwner,
       repoName: context.repoName,

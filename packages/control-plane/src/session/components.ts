@@ -60,6 +60,7 @@ import { McpServerStore } from "../db/mcp-servers";
 import { UserStore } from "../db/user-store";
 import { IntegrationSettingsStore, resolveSlackSettings } from "../db/integration-settings";
 import { SessionIndexStore } from "../db/session-index";
+import { sessionAccessFields } from "../authorization/session-access-fields";
 import { TeamMembershipStore } from "../db/team-memberships";
 import { TeamChannelBindingStore } from "../db/team-channel-bindings";
 import { SessionCollaboratorStore } from "../db/session-collaborators";
@@ -367,6 +368,7 @@ export function createSessionRuntime(platform: SessionPlatform, env: Env): Sessi
     durableObjectId,
     repoSecretsEncryptionKey,
     secretsCapEnforcement: env.SECRETS_CAP_ENFORCEMENT,
+    githubBotUsername: env.GITHUB_BOT_USERNAME,
     log,
   });
 
@@ -584,7 +586,7 @@ export function createSessionRuntime(platform: SessionPlatform, env: Env): Sessi
         });
     },
     (authorUserId) => userEnvResolver.getPromptAuthorRefusal(authorUserId),
-    (githubUserId) => userEnvResolver.getAutofixAuthorRefusal(githubUserId)
+    (author) => userEnvResolver.admitAutofixAuthor(author)
   );
 
   // Tier 7 — services over the queue and lifecycle.
@@ -942,11 +944,10 @@ export function createSessionRuntime(platform: SessionPlatform, env: Env): Sessi
           },
           row: {
             id: session.id,
-            ownerUserId: session.userId ?? null,
+            ...sessionAccessFields(session),
             ownerTeamId: session.ownerTeamId,
             visibility: session.visibility,
             collaboratorIds,
-            automationId: session.automationId ?? null,
           },
         };
       } catch (error) {

@@ -1023,33 +1023,22 @@ describe("HTTP session access by enforcement mode", () => {
     }
   });
 
-  it("admits actorless Linear stop on non-private sessions in every mode, but hides private sessions", async () => {
+  it("refuses an actorless Linear stop on every session in every mode", async () => {
+    // Stopping is interaction, the owner's alone, so the Linear bot stops only as its actor.
     const team = await session("team");
     const privateSession = await session("private");
     const workspace = await initSession({ userId: CREATOR });
     await waitForSandboxStatus(workspace.stub, "failed");
     for (const mode of ["off", "shadow", "on"] as const) {
-      for (const id of [team.sessionName, workspace.sessionName]) {
+      for (const id of [team.sessionName, workspace.sessionName, privateSession.sessionName]) {
         const response = await fetchMode(`/sessions/${id}/stop`, mode, {
           method: "POST",
           service: "linear-bot",
         });
-        expect(response.status).toBe(200);
+        expect(response.status).toBe(403);
+        await expect(response.json()).resolves.toMatchObject({ code: "service_actor_required" });
       }
-      expect(
-        (
-          await fetchMode(`/sessions/${privateSession.sessionName}/stop`, mode, {
-            method: "POST",
-            service: "linear-bot",
-          })
-        ).status
-      ).toBe(404);
     }
-    expect(
-      (await auditRows("authorization.request_allowed")).filter(
-        (row) => row.reason_code === "shadow_denied:missing_permission"
-      )
-    ).toEqual([]);
   });
 
   it("conceals an invisible child even when its parent is visible", async () => {

@@ -8,6 +8,7 @@
  */
 
 import { SessionIndexStore } from "../db/session-index";
+import { sessionAccessFields } from "../authorization/session-access-fields";
 import { GlobalSecretsStore } from "../db/global-secrets";
 import { RepoSecretsStore } from "../db/repo-secrets";
 import { EnvironmentSecretsStore } from "../db/environment-secrets";
@@ -29,7 +30,11 @@ import {
 } from "@open-inspect/shared/types/provider-accounts";
 import { ModelProviderAccountStore } from "../db/model-provider-accounts";
 import { canUseProviderAccount } from "../model-provider-accounts/account-access";
-import { isSessionInteractor, isTeamAutomationSession } from "@open-inspect/shared";
+import {
+  isSessionInteractor,
+  isTeamAutomationSession,
+  sharesTeamInteraction,
+} from "@open-inspect/shared";
 import type { TeamRole } from "@open-inspect/shared/types/teams";
 import { TeamMembershipStore } from "../db/team-memberships";
 import { UserStore } from "../db/user-store";
@@ -58,9 +63,27 @@ export interface UserEnvResolverDeps {
   durableObjectId: string;
   repoSecretsEncryptionKey: string;
   secretsCapEnforcement: string | undefined;
+  /** The Open Inspect GitHub App's bot login, whose own reviews Autofix acts on. */
+  githubBotUsername?: string;
   /** The session-scoped logger; the composition root creates it before this class. */
   log: Logger;
 }
+
+/** Review feedback relayed by Autofix, as the session sees its author. */
+export interface AutofixFeedbackAuthor {
+  githubUserId: string;
+  login: string;
+  /** "bot" only for a review; a pull request comment is always a person's. */
+  authorType: "human" | "bot";
+}
+
+/**
+ * Whether Autofix may act on review feedback. Admitted feedback acts for the session's owner (the
+ * person who started it, also on a team-owned automation's run), so its turn is admitted as theirs,
+ * though never as their own prompt for personal memory.
+ */
+export type AutofixAuthorAdmission =
+  { kind: "admitted"; ownerUserId: string | null } | { kind: "refused" };
 
 interface UserEnvContext {
   sandboxEnv: Record<string, string>;
@@ -69,6 +92,8 @@ interface UserEnvContext {
   providerAccountIds: Partial<Record<SubscriptionProviderId, string>>;
   /** The session's creator, the only person whose own account it may run on. */
   creatorUserId: string | null;
+  /** A team-owned automation's run, which runs on no one's account. */
+  teamAutomation: boolean;
 }
 
 export class UserEnvResolver {
@@ -78,6 +103,7 @@ export class UserEnvResolver {
   private readonly durableObjectId: string;
   private readonly repoSecretsEncryptionKey: string;
   private readonly secretsCapEnforcement: string | undefined;
+  private readonly githubBotUsername: string | undefined;
   private readonly log: Logger;
 
   constructor(deps: UserEnvResolverDeps) {
@@ -87,6 +113,7 @@ export class UserEnvResolver {
     this.durableObjectId = deps.durableObjectId;
     this.repoSecretsEncryptionKey = deps.repoSecretsEncryptionKey;
     this.secretsCapEnforcement = deps.secretsCapEnforcement;
+    this.githubBotUsername = deps.githubBotUsername?.trim() || undefined;
     this.log = deps.log;
   }
 
@@ -131,47 +158,68 @@ export class UserEnvResolver {
    * work's to use.
    */
   async getPromptAuthorRefusal(authorUserId: string | null): Promise<string | null> {
-    return this.interactionRefusal(authorUserId, "system_work");
+    const indexed = await this.indexedSession();
+    if (!indexed) return null;
+    const { row, store, sessionId } = indexed;
+    const refused =
+      authorUserId === null
+        ? foreignSubscriptionAccount(await store.listSubscriptionAccounts(sessionId), null) !== null
+        : !(await this.isInteractor(authorUserId, row));
+    return refused ? sessionOwnerOnlyRefusalMessage(this.db, row) : null;
   }
 
   /**
-   * Why review feedback from this GitHub user may not steer the session, or null when it may.
-   * Autofix acts for its reviewer, so the reviewer's linked account must be the session's owner (or
-   * a member of a team-owned automation's team). An unlinked reviewer, a bot included, is refused.
+   * Whether Autofix may act on this review feedback. It steers the session as its owner, so it
+   * takes feedback only from the owner (or, on a team-owned automation's run on API keys, a member
+   * of its team), matched through their linked GitHub account, and the Open Inspect App's own
+   * reviews. Every other bot and person is refused; Autofix tells only a person why.
    */
-  async getAutofixAuthorRefusal(githubUserId: string): Promise<string | null> {
-    const identity = await new UserStore(this.db).getIdentity("github", githubUserId);
-    return this.interactionRefusal(identity?.userId ?? null, "refused");
+  async admitAutofixAuthor(author: AutofixFeedbackAuthor): Promise<AutofixAuthorAdmission> {
+    const indexed = await this.indexedSession();
+    if (!indexed) return { kind: "admitted", ownerUserId: null };
+    const ownerUserId = indexed.row.ownerUserId;
+    if (author.authorType === "bot") {
+      return this.isOpenInspectApp(author.login)
+        ? { kind: "admitted", ownerUserId }
+        : { kind: "refused" };
+    }
+    const identity = await new UserStore(this.db).getIdentity("github", author.githubUserId);
+    const reviewerUserId = identity?.userId ?? null;
+    return reviewerUserId !== null && (await this.isInteractor(reviewerUserId, indexed.row))
+      ? { kind: "admitted", ownerUserId }
+      : { kind: "refused" };
   }
 
-  private async interactionRefusal(
-    authorUserId: string | null,
-    unidentified: "system_work" | "refused"
-  ): Promise<string | null> {
+  private isOpenInspectApp(login: string): boolean {
+    return (
+      this.githubBotUsername !== undefined &&
+      login.toLowerCase() === this.githubBotUsername.toLowerCase()
+    );
+  }
+
+  private async indexedSession() {
     const session = this.sessionCoreRepository.getSession();
     if (!session) return null;
     const sessionId = resolvePublicSessionId(session, this.durableObjectId);
     const store = new SessionIndexStore(this.db);
     const indexed = await store.get(sessionId);
     if (!indexed) return null;
-    const row = {
-      ownerUserId: indexed.userId ?? null,
-      ownerTeamId: indexed.ownerTeamId,
-      automationId: indexed.automationId ?? null,
+    return {
+      sessionId,
+      store,
+      row: { ...sessionAccessFields(indexed), ownerTeamId: indexed.ownerTeamId },
     };
-    if (authorUserId === null) {
-      const refused =
-        unidentified === "refused" ||
-        foreignSubscriptionAccount(await store.listSubscriptionAccounts(sessionId), null) !== null;
-      return refused ? sessionOwnerOnlyRefusalMessage(this.db, row) : null;
-    }
+  }
+
+  private async isInteractor(
+    userId: string,
+    row: Parameters<typeof isSessionInteractor>[1]
+  ): Promise<boolean> {
     const memberships =
-      isTeamAutomationSession(row) && row.ownerUserId !== authorUserId
-        ? await new TeamMembershipStore(this.db).listForUser(authorUserId)
+      sharesTeamInteraction(row) && row.ownerUserId !== userId
+        ? await new TeamMembershipStore(this.db).listForUser(userId)
         : new Map<string, TeamRole>();
-    return isSessionInteractor(authorUserId, row, memberships)
-      ? null
-      : sessionOwnerOnlyRefusalMessage(this.db, row);
+    return isSessionInteractor(userId, row, memberships);
   }
 
   /**
@@ -188,7 +236,16 @@ export class UserEnvResolver {
     if (!account || account.archivedAt !== null) {
       return `The connected ${subscription} account for this session was removed. Start a new session with another account or an API key.`;
     }
-    // Defense in depth behind prompt admission: a seat runs only its owner's own sessions.
+    // Defense in depth behind prompt admission: a seat never runs a team-owned automation's run,
+    // which its whole team may steer, and runs only its owner's own sessions.
+    if (context.teamAutomation) {
+      this.log.error("provider_auth.team_automation_account", {
+        event: "provider_auth.team_automation_account",
+        provider,
+        provider_account_id: accountId,
+      });
+      return `This team automation's session is bound to a ${subscription} account, but team automations run on API keys only. Start a new run.`;
+    }
     if (!canUseProviderAccount(context.creatorUserId, account)) {
       this.log.error("provider_auth.account_not_creators", {
         event: "provider_auth.account_not_creators",
@@ -298,6 +355,10 @@ export class UserEnvResolver {
       providerAuthModes,
       providerAccountIds,
       creatorUserId: indexedSession.userId ?? null,
+      teamAutomation: isTeamAutomationSession({
+        ownerTeamId: indexedSession.ownerTeamId,
+        automationId: indexedSession.automationId ?? null,
+      }),
     };
   }
 

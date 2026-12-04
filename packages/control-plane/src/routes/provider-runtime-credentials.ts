@@ -21,10 +21,7 @@ import { ModelProviderAccountStore } from "../db/model-provider-accounts";
 import { ProviderCredentialStore } from "../db/provider-account-credentials";
 import { SessionIndexStore } from "../db/session-index";
 import { createLogger } from "../logger";
-import {
-  SESSION_ACCOUNT_NOT_CREATORS_ERROR,
-  sessionCreatorOwnsAccount,
-} from "../model-provider-accounts/session-account-ownership";
+import { sessionAccountRefusal } from "../model-provider-accounts/session-account-ownership";
 import { admit, dispatch } from "../routing/admit";
 import type { ControlPlaneHonoEnv } from "../routing/hono-env";
 import type { Env } from "../types";
@@ -102,7 +99,8 @@ async function handleRuntimeCredential(
   if (!account || account.provider !== provider) {
     return error("Provider account not found", 404);
   }
-  if (!(await sessionCreatorOwnsAccount(ctx.db, sessionId, account))) {
+  const accountRefusal = await sessionAccountRefusal(ctx.db, sessionId, account);
+  if (accountRefusal) {
     logger.error("provider_credential.not_creators", {
       event: "provider_credential.not_creators",
       request_id: ctx.request_id,
@@ -111,7 +109,7 @@ async function handleRuntimeCredential(
       provider,
       provider_account_id: account.id,
     });
-    return error(SESSION_ACCOUNT_NOT_CREATORS_ERROR, 403);
+    return error(accountRefusal, 403);
   }
   if (account.archivedAt !== null) return error("Provider account is archived", 410);
   if (account.status !== "active") {

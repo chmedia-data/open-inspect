@@ -83,15 +83,27 @@ async function pin(automationId: string, provider = "openai") {
 async function seedSession(
   id: string,
   userId: string | null,
-  parentSessionId: string | null = null
+  parentSessionId: string | null = null,
+  teamRun?: { teamId: string; automationId: string }
 ): Promise<void> {
   // The insert trigger seeds legacy auth rows for every provider: OpenAI and xAI on scoped
   // OAuth, Anthropic on its API key.
   await env.DB.prepare(
-    `INSERT INTO sessions (id, model, status, created_at, updated_at, user_id, parent_session_id)
-     VALUES (?, 'openai/gpt-5', 'active', ?, ?, ?, ?)`
+    `INSERT INTO sessions
+      (id, model, status, created_at, updated_at, user_id, parent_session_id, owner_team_id,
+       automation_id, visibility)
+     VALUES (?, 'openai/gpt-5', 'active', ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(id, now, now, userId, parentSessionId)
+    .bind(
+      id,
+      now,
+      now,
+      userId,
+      parentSessionId,
+      teamRun?.teamId ?? null,
+      teamRun?.automationId ?? null,
+      teamRun ? "team" : "workspace"
+    )
     .run();
 }
 
@@ -303,6 +315,35 @@ describe("migration 0099: personal provider accounts", () => {
       ).first()
     ).toEqual({ session_id: null });
     expect(await countRows("session_model_provider_auth", "session_id", "alice-own")).toBe(3);
+  });
+
+  it("deletes a team-owned automation's runs bound to any account, its creator's own too", async () => {
+    await env.DB.prepare(
+      "INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('team-a', 'Team A', 'team-a', ?, ?)"
+    )
+      .bind(now, now)
+      .run();
+    await seedAutomation("team-auto", { userId: "alice", createdBy: "1", teamId: "team-a" });
+    await seedAccount("alice-openai", "openai", "alice");
+    const teamRun = { teamId: "team-a", automationId: "team-auto" };
+    await seedSession("team-run-on-alice", "alice", null, teamRun);
+    await bindSession("team-run-on-alice", "openai", "alice-openai");
+    await seedSession("team-run-api-key", "alice", null, teamRun);
+    await seedSession("team-run-child", "alice", "team-run-on-alice", teamRun);
+    await seedSession("alice-own", "alice");
+    await bindSession("alice-own", "openai", "alice-openai");
+
+    await applyProviderAccountScoping();
+
+    // Kept: the team's run on API keys, the detached child, and the creator's own session.
+    expect(await sessionRows()).toEqual([
+      { id: "alice-own", parent_session_id: null, root_session_id: "alice-own" },
+      { id: "team-run-api-key", parent_session_id: null, root_session_id: "team-run-api-key" },
+      { id: "team-run-child", parent_session_id: null, root_session_id: "team-run-child" },
+    ]);
+    expect(await countRows("session_model_provider_auth", "session_id", "team-run-on-alice")).toBe(
+      0
+    );
   });
 
   it("lets custom roles that could see provider accounts connect their own", async () => {

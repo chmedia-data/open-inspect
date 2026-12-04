@@ -138,6 +138,7 @@ export {
   environmentCapabilities,
   SESSION_OWNER_ONLY_REASON,
   isTeamAutomationSession,
+  sharesTeamInteraction,
   isSessionInteractor,
   SESSION_INTERACTION_ACTIONS,
   sessionInteractionDenial,

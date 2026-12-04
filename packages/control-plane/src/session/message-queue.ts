@@ -47,6 +47,7 @@ import type { ParticipantService } from "./participant-service";
 import type { CallbackNotificationService } from "./callback-notification-service";
 import type { SessionStatusService } from "./session-status-service";
 import type { EnqueuePromptRequest } from "./enqueue-prompt-contract";
+import type { AutofixAuthorAdmission, AutofixFeedbackAuthor } from "./user-env-resolver";
 import { getAvatarUrl } from "./participant-service";
 import { resolveParticipantName } from "./participant-name";
 import type { AlarmScheduler, BackgroundTasks, SessionWebSocket } from "../platform-ports";
@@ -205,8 +206,10 @@ export class SessionMessageQueue {
     private readonly getPromptAuthorRefusal?: (
       authorUserId: string | null
     ) => Promise<string | null>,
-    /** Why review feedback from this GitHub user may not steer the session, or null. */
-    private readonly getAutofixAuthorRefusal?: (githubUserId: string) => Promise<string | null>
+    /** Whether Autofix may act on review feedback from this author, and as whom. */
+    private readonly admitAutofixAuthor?: (
+      author: AutofixFeedbackAuthor
+    ) => Promise<AutofixAuthorAdmission>
   ) {}
 
   /** Refuses new work from anyone but the session's owner. */
@@ -224,16 +227,26 @@ export class SessionMessageQueue {
   async enqueueAutofix(
     command: Extract<GitHubAutofixSessionCommand, { type: "enqueue_feedback" }>
   ): Promise<EnqueueAutofixResponse> {
-    // Autofix steers the session for its reviewer, so only the owner's own feedback may.
-    if (await this.getAutofixAuthorRefusal?.(command.author.id)) {
+    // Autofix steers the session as its owner, so it acts only on the owner's own feedback and on
+    // the Open Inspect App's own reviews.
+    const author = await this.admitAutofixAuthor?.({
+      githubUserId: command.author.id,
+      login: command.author.login,
+      authorType: command.origin.authorType,
+    });
+    if (author?.kind === "refused") {
       this.log.info("autofix.rejected", {
         event: "autofix.rejected",
         feedback_key: command.feedbackKey,
         pull_request_number: command.pullRequest.number,
         reason: SESSION_OWNER_ONLY_REASON,
       });
+      // The Autofix service replies only to a person; another bot's review is skipped silently.
       return { kind: "rejected", reason: SESSION_OWNER_ONLY_REASON };
     }
+    // Admitted feedback acts for the owner, so the turn is admitted as theirs: work it starts, such
+    // as a child session and that child's prompts, runs as the owner's.
+    const ownerUserId = author?.kind === "admitted" ? author.ownerUserId : null;
     const session = this.repository.getSession();
     const userId = `github:${command.author.id}`;
     const harness = getValidHarnessOrDefault(session?.harness);
@@ -259,9 +272,9 @@ export class SessionMessageQueue {
           });
           return participant.id;
         },
-        // Review feedback relayed from GitHub is never anyone's own prompt, whatever account its
-        // reviewer maps to.
+        // Relayed review text is never anyone's own prompt for personal memory, whoever wrote it.
         authorCanonicalUserId: null,
+        admittedCanonicalUserId: ownerUserId,
         content: command.prompt,
         source: "github",
         status: "pending",

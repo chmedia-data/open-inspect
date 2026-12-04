@@ -30,6 +30,7 @@ describe("client session access", () => {
     visibility: "team",
     collaboratorIds: [],
     automationId: null,
+    providerAccountBound: false,
   };
   const member: UserViewer = {
     kind: "user",
