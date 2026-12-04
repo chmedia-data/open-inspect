@@ -14,6 +14,23 @@ export type ProviderDeviceAuthorizationFinalizerAccountStore = Pick<
   "getLifecycleSnapshot" | "findLifecycleSnapshotByExternalIdentity"
 >;
 
+/**
+ * A create that names an identity already connected converges on that account only when it is
+ * the connecting user's own. Another member's account (or an ownerless legacy one) is never
+ * rewritten with someone else's credential.
+ */
+function assertConvergesOnOwnAccount(
+  existing: ModelProviderAccountLifecycleSnapshot,
+  userId: string
+): void {
+  if (existing.account.ownerUserId !== userId) {
+    throw new Error("Provider account identity is already connected by another member");
+  }
+  if (existing.account.status === "disabled") {
+    throw new Error("Provider account is unavailable for reconnection");
+  }
+}
+
 export class ProviderDeviceAuthorizationFinalizer {
   constructor(
     private readonly accounts: ProviderDeviceAuthorizationFinalizerAccountStore,
@@ -44,7 +61,12 @@ export class ProviderDeviceAuthorizationFinalizer {
     if (transaction.operation === "reconnect") {
       const snapshot = await this.accounts.getLifecycleSnapshot(transaction.providerAccountId);
       const account = snapshot?.account;
-      if (!account || account.archivedAt !== null || account.provider !== transaction.provider) {
+      if (
+        !account ||
+        account.archivedAt !== null ||
+        account.provider !== transaction.provider ||
+        account.ownerUserId !== transaction.userId
+      ) {
         throw new Error("Provider account is unavailable for reconnection");
       }
       if (identity === undefined) {
@@ -84,9 +106,7 @@ export class ProviderDeviceAuthorizationFinalizer {
       identity
     );
     if (existing) {
-      if (existing.account.status === "disabled") {
-        throw new Error("Provider account is unavailable for reconnection");
-      }
+      assertConvergesOnOwnAccount(existing, transaction.userId);
       return this.reconnect(transaction, existing, connection, adapter, now);
     }
 
@@ -100,9 +120,7 @@ export class ProviderDeviceAuthorizationFinalizer {
       identity
     );
     if (!winner) throw new Error("Provider identity conflict winner could not be read");
-    if (winner.account.status === "disabled") {
-      throw new Error("Provider account is unavailable for reconnection");
-    }
+    assertConvergesOnOwnAccount(winner, transaction.userId);
     return this.reconnect(transaction, winner, connection, adapter, now);
   }
 

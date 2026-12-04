@@ -404,7 +404,12 @@ describe.each(["recurring", "one-shot"] as const)("%s scheduled launch retries",
       async () => {
         const accountId = "0".repeat(32);
         const accounts = new ModelProviderAccountStore(env.DB);
-        await accounts.create({ id: accountId, provider: "openai", displayName: "OpenAI" });
+        await accounts.create({
+          id: accountId,
+          provider: "openai",
+          displayName: "OpenAI",
+          ownerUserId: "user-1",
+        });
         await createOverdueAutomation({ max_retries: 2 });
         await sqlDatabase(env.DB).batch(
           new AutomationModelProviderAuthStore(env.DB).bindReplace(

@@ -40,6 +40,7 @@ const connected = {
     displayName: "Claude account",
     externalAccountId: null,
     status: "active" as const,
+    ownerUserId: "user-1",
     createdBy: null,
     updatedBy: null,
     lastVerifiedAt: null,

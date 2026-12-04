@@ -361,14 +361,23 @@ describe("mergeUsers", () => {
     await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO model_provider_accounts
-          (id, provider, display_name, status, created_by, updated_by, created_at, updated_at)
-         VALUES ('provider-account', 'openai', 'Personal', 'active', ?, ?, 1, 1)`
-      ).bind(LOSER, LOSER),
+          (id, provider, display_name, status, owner_user_id, created_by, updated_by,
+           created_at, updated_at)
+         VALUES ('provider-account', 'openai', 'Personal', 'active', ?, ?, ?, 1, 1)`
+      ).bind(LOSER, LOSER, LOSER),
       env.DB.prepare(
-        `INSERT INTO model_provider_account_defaults
-          (provider, provider_account_id, created_by, updated_by, created_at, updated_at)
-         VALUES ('openai', 'provider-account', ?, ?, 1, 1)`
-      ).bind(LOSER, LOSER),
+        `INSERT INTO model_provider_accounts
+          (id, provider, display_name, status, owner_user_id, created_at, updated_at)
+         VALUES ('loser-xai', 'xai', 'Loser xAI', 'active', ?, 1, 1),
+                ('survivor-xai', 'xai', 'Survivor xAI', 'active', ?, 1, 1)`
+      ).bind(LOSER, SURVIVOR),
+      env.DB.prepare(
+        `INSERT INTO user_model_provider_defaults
+          (user_id, provider, provider_account_id, created_at, updated_at)
+         VALUES (?, 'openai', 'provider-account', 1, 1),
+                (?, 'xai', 'loser-xai', 1, 1),
+                (?, 'xai', 'survivor-xai', 1, 1)`
+      ).bind(LOSER, LOSER, SURVIVOR),
       env.DB.prepare(
         `INSERT INTO skills
           (id, name, enabled, created_by, updated_by, created_at, updated_at)
@@ -400,8 +409,9 @@ describe("mergeUsers", () => {
     expect(preview.counts).toMatchObject({
       providerAccountsCreatedRepointed: 1,
       providerAccountsUpdatedRepointed: 1,
-      providerAccountDefaultsCreatedRepointed: 1,
-      providerAccountDefaultsUpdatedRepointed: 1,
+      providerAccountsOwnedRepointed: 2,
+      providerAccountUserDefaultsDeduped: 1,
+      providerAccountUserDefaultsRepointed: 1,
       skillsCreatedRepointed: 1,
       skillsUpdatedRepointed: 1,
       skillRevisionsCreatedRepointed: 1,
@@ -410,16 +420,33 @@ describe("mergeUsers", () => {
     expect(result.counts).toEqual(preview.counts);
     expect(
       await env.DB.prepare(
-        `SELECT created_by, updated_by FROM model_provider_accounts
-         WHERE id = 'provider-account'`
-      ).first()
-    ).toEqual({ created_by: SURVIVOR, updated_by: SURVIVOR });
+        `SELECT id, owner_user_id, created_by, updated_by FROM model_provider_accounts
+         ORDER BY id`
+      ).all()
+    ).toMatchObject({
+      results: [
+        { id: "loser-xai", owner_user_id: SURVIVOR, created_by: null, updated_by: null },
+        {
+          id: "provider-account",
+          owner_user_id: SURVIVOR,
+          created_by: SURVIVOR,
+          updated_by: SURVIVOR,
+        },
+        { id: "survivor-xai", owner_user_id: SURVIVOR, created_by: null, updated_by: null },
+      ],
+    });
+    // The survivor keeps its own xAI default; the loser's openai default carries over.
     expect(
       await env.DB.prepare(
-        `SELECT created_by, updated_by FROM model_provider_account_defaults
-         WHERE provider = 'openai'`
-      ).first()
-    ).toEqual({ created_by: SURVIVOR, updated_by: SURVIVOR });
+        `SELECT user_id, provider, provider_account_id FROM user_model_provider_defaults
+         ORDER BY user_id, provider`
+      ).all()
+    ).toMatchObject({
+      results: [
+        { user_id: SURVIVOR, provider: "openai", provider_account_id: "provider-account" },
+        { user_id: SURVIVOR, provider: "xai", provider_account_id: "survivor-xai" },
+      ],
+    });
     expect(
       await env.DB.prepare(
         `SELECT s.created_by, s.updated_by, r.created_by AS revision_created_by,

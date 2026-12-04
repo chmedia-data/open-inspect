@@ -7,10 +7,12 @@ import {
   STATIC_CREDENTIAL_PROVIDER_IDS,
   SUBSCRIPTION_PROVIDER_DISPLAY_METADATA,
   type ModelProviderAccount,
+  type ModelProviderAccountListItem,
   type SubscriptionProviderId,
 } from "@open-inspect/shared/types/provider-accounts";
 import {
   archiveProviderAccount,
+  clearProviderAccountDefault,
   connectProviderAccount,
   reconnectProviderAccount,
   renameProviderAccount,
@@ -62,8 +64,12 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { useCurrentUserAuthorization } from "@/hooks/use-current-user-authorization";
+import { useWorkspaceAdministration } from "@/hooks/use-workspace-administration";
+import { isSelectableProviderAccount } from "@/lib/provider-selection";
 
-type Confirm = { account: ModelProviderAccount; action: "disable" | "archive" } | null;
+const NO_DEFAULT = "none";
+
+type Confirm = { account: ModelProviderAccountListItem; action: "disable" | "archive" } | null;
 type Connection =
   | { kind: "device"; target: ProviderDeviceAuthorizationTarget }
   | { kind: "authorization-code"; target: ProviderAuthorizationCodeTarget }
@@ -213,13 +219,21 @@ function LegacyReconnectForm({
 }
 
 /**
- * Displays provider accounts while restricting connection and account-management actions by permission.
+ * Provider accounts are personal: a subscription seat may only be used by the person it belongs
+ * to. Everyone manages their own accounts and their own per-provider defaults here; holders of
+ * `provider_accounts.manage` also see other people's accounts and may disable, enable, or
+ * archive them, but can never run sessions on them.
  */
 export function ProviderAccountsSettings() {
   const { hasPermission } = useCurrentUserAuthorization();
-  const canManage = hasPermission("provider_accounts.manage");
+  const canManageOwn = hasPermission("provider_accounts.manage_own");
+  const canManageAll = hasPermission("provider_accounts.manage");
   const { providers, accounts, defaults, loading, error, refresh } = useProviderAccounts();
   const legacyCredentials = useLegacyProviderCredentials();
+  const workspace = useWorkspaceAdministration({
+    readMembers: canManageAll && hasPermission("workspace.members.read"),
+    readRoles: false,
+  });
   const [connection, setConnection] = useState<Connection | null>(null);
   const [confirm, setConfirm] = useState<Confirm>(null);
   const [saving, setSaving] = useState(false);
@@ -260,15 +274,251 @@ export function ProviderAccountsSettings() {
     if (!operationInFlightRef.current) setConfirm(next);
   }
 
+  function ownerLabel(account: ModelProviderAccountListItem): string {
+    if (account.usable) return "You";
+    if (account.ownerUserId === null) return "No owner";
+    const member = workspace.members.find((item) => item.userId === account.ownerUserId);
+    return member?.displayName ?? member?.email ?? account.ownerUserId;
+  }
+
   if (loading) return <p className="text-sm text-muted-foreground">Loading provider accounts...</p>;
   if (error) return <ErrorBanner role="alert">Failed to load provider accounts.</ErrorBanner>;
+
+  const ownAccounts = accounts.filter((account) => account.usable);
+  const othersAccounts = accounts.filter((account) => !account.usable);
+
+  function renderAccount(account: ModelProviderAccountListItem) {
+    const provider = providers.find((item) => item.provider === account.provider);
+    const isDefault = defaults.some(
+      (item) => item.provider === account.provider && item.providerAccountId === account.id
+    );
+    // Credential operations and renaming stay with the owner; disabling, enabling and
+    // archiving are also open to administrators. An ownerless account can never be enabled.
+    const canOperate = account.usable && canManageOwn;
+    const canEnable = account.manageable && account.ownerUserId !== null;
+    const externalAccountId = account.externalAccountId;
+    const showMenu = canOperate || account.manageable;
+    return (
+      <div key={account.id} className="p-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 items-start gap-3">
+            <div className="flex size-10 shrink-0 items-center justify-center text-foreground">
+              <SubscriptionProviderIcon
+                provider={account.provider}
+                className="size-6 text-primary"
+              />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="font-medium text-foreground">{account.displayName}</span>
+                <span className="text-xs text-muted-foreground">
+                  {provider?.subscriptionName ?? account.provider}
+                </span>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                <span
+                  className={`rounded px-1.5 py-0.5 text-xs ${
+                    account.status === "active"
+                      ? "bg-success-muted text-success"
+                      : account.status === "reconnect_required"
+                        ? "bg-warning-muted text-warning"
+                        : "bg-muted text-muted-foreground"
+                  }`}
+                >
+                  {accountStatusLabel(account.status)}
+                </span>
+                {isDefault && (
+                  <span className="rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">
+                    Your default
+                  </span>
+                )}
+                {!account.usable && (
+                  <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                    Not usable by you
+                  </span>
+                )}
+              </div>
+              <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                <span className="whitespace-nowrap">Owner: {ownerLabel(account)}</span>
+                <span
+                  className="whitespace-nowrap"
+                  title={account.lastVerifiedAt ? dateLabel(account.lastVerifiedAt) : undefined}
+                >
+                  Verified {relativeDateLabel(account.lastVerifiedAt)}
+                </span>
+                <span
+                  className="whitespace-nowrap"
+                  title={account.lastUsedAt ? dateLabel(account.lastUsedAt) : undefined}
+                >
+                  Used {relativeDateLabel(account.lastUsedAt)}
+                </span>
+              </div>
+            </div>
+          </div>
+          {showMenu && (
+            <div className="flex shrink-0 items-center gap-1.5">
+              {canOperate && account.status === "reconnect_required" && (
+                <Button
+                  size="xs"
+                  disabled={saving}
+                  onClick={() =>
+                    beginConnection(CONNECTION_STRATEGIES[account.provider].reconnect(account))
+                  }
+                >
+                  Reconnect
+                </Button>
+              )}
+              {canEnable && account.status === "disabled" && (
+                <Button
+                  size="xs"
+                  disabled={saving}
+                  onClick={() =>
+                    void run(
+                      () => runProviderAccountAction(account.id, "enable"),
+                      "Account enabled"
+                    )
+                  }
+                >
+                  Enable
+                </Button>
+              )}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    size="icon"
+                    variant="subtle"
+                    className="size-7"
+                    aria-label={`More actions for ${account.displayName}`}
+                    disabled={saving}
+                  >
+                    <MoreIcon className="size-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {canOperate && account.status !== "reconnect_required" && (
+                    <DropdownMenuItem
+                      disabled={saving}
+                      onSelect={() =>
+                        beginConnection(CONNECTION_STRATEGIES[account.provider].reconnect(account))
+                      }
+                    >
+                      Reconnect
+                    </DropdownMenuItem>
+                  )}
+                  {canOperate && supportsVerify(account.provider) && (
+                    <DropdownMenuItem
+                      disabled={saving || account.status !== "active"}
+                      onSelect={() =>
+                        void run(
+                          () => runProviderAccountAction(account.id, "verify"),
+                          "Account verified"
+                        )
+                      }
+                    >
+                      Verify
+                    </DropdownMenuItem>
+                  )}
+                  {canOperate && account.status === "active" && !isDefault && (
+                    <DropdownMenuItem
+                      disabled={saving}
+                      onSelect={() =>
+                        void run(
+                          () =>
+                            setProviderAccountDefault(
+                              account.provider,
+                              account.id,
+                              defaults.find((item) => item.provider === account.provider)
+                                ?.unattendedMode ?? "provider_account"
+                            ),
+                          "Default updated"
+                        )
+                      }
+                    >
+                      Make default
+                    </DropdownMenuItem>
+                  )}
+                  {canOperate && (
+                    <DropdownMenuItem
+                      disabled={saving}
+                      onSelect={() => {
+                        if (operationInFlightRef.current) return;
+                        const displayName = window
+                          .prompt("Account name", account.displayName)
+                          ?.trim();
+                        if (displayName)
+                          void run(
+                            () => renameProviderAccount(account.id, displayName),
+                            "Account renamed"
+                          );
+                      }}
+                    >
+                      Rename
+                    </DropdownMenuItem>
+                  )}
+                  {externalAccountId && (
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        void navigator.clipboard
+                          .writeText(externalAccountId)
+                          .then(() => toast.success("Account ID copied"))
+                          .catch(() => toast.error("Failed to copy account ID"))
+                      }
+                    >
+                      Copy account ID
+                    </DropdownMenuItem>
+                  )}
+                  {account.manageable && (
+                    <>
+                      <DropdownMenuSeparator />
+                      {account.status === "active" && (
+                        <DropdownMenuItem
+                          disabled={saving}
+                          onSelect={() => beginConfirmation({ account, action: "disable" })}
+                        >
+                          Disable
+                        </DropdownMenuItem>
+                      )}
+                      <DropdownMenuItem
+                        className="text-destructive focus:text-destructive"
+                        disabled={saving}
+                        onSelect={() => beginConfirmation({ account, action: "archive" })}
+                      >
+                        Archive
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          )}
+        </div>
+        {account.status !== "active" && (
+          <p
+            className={`mt-3 rounded-md px-3 py-2 text-xs ${
+              account.status === "reconnect_required"
+                ? "bg-warning-muted text-warning"
+                : "bg-muted text-muted-foreground"
+            }`}
+          >
+            {account.ownerUserId === null
+              ? "This account has no recorded owner. It stays disabled and can only be archived."
+              : account.status === "reconnect_required"
+                ? "This account cannot start new sessions until its owner reconnects it."
+                : "This account is disabled and is not available for new sessions."}
+          </p>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
       <div>
         <h2 className="text-lg font-semibold text-foreground">Provider Accounts</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Connected subscriptions are installation-wide. Credential values are write-only.
+          Connected subscriptions are personal. A subscription seat may only be used by the person
+          it belongs to, so your accounts cannot be shared and nobody else can run sessions on them.
+          Credential values are write-only.
         </p>
       </div>
 
@@ -307,13 +557,13 @@ export function ProviderAccountsSettings() {
         <>
           <section className="overflow-hidden rounded-md border border-border-muted">
             <div className="flex items-center justify-between gap-3 border-b border-border-muted p-4">
-              <h3 className="font-medium text-foreground">Connected accounts</h3>
-              {canManage && (
+              <h3 className="font-medium text-foreground">Your accounts</h3>
+              {canManageOwn && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button size="sm" variant="subtle" disabled={saving}>
                       <PlusIcon className="size-4" />
-                      Add account
+                      Connect
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-64">
@@ -338,239 +588,20 @@ export function ProviderAccountsSettings() {
               )}
             </div>
 
-            {accounts.length === 0 ? (
-              <p className="p-4 text-sm text-muted-foreground">No accounts connected.</p>
+            {ownAccounts.length === 0 ? (
+              <p className="p-4 text-sm text-muted-foreground">You have no connected accounts.</p>
             ) : (
-              <div className="divide-y divide-border-muted">
-                {accounts.map((account) => {
-                  const provider = providers.find((item) => item.provider === account.provider);
-                  const providerDefault = defaults.find(
-                    (item) => item.provider === account.provider
-                  );
-                  const isDefault = providerDefault?.providerAccountId === account.id;
-                  const isDefaultForAutomation =
-                    isDefault && providerDefault.unattendedMode === "provider_account";
-                  const externalAccountId = account.externalAccountId;
-                  return (
-                    <div key={account.id} className="p-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex min-w-0 items-start gap-3">
-                          <div className="flex size-10 shrink-0 items-center justify-center text-foreground">
-                            <SubscriptionProviderIcon
-                              provider={account.provider}
-                              className="size-6 text-primary"
-                            />
-                          </div>
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                              <span className="font-medium text-foreground">
-                                {account.displayName}
-                              </span>
-                              <span className="text-xs text-muted-foreground">
-                                {provider?.subscriptionName ?? account.provider}
-                              </span>
-                            </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                              <span
-                                className={`rounded px-1.5 py-0.5 text-xs ${
-                                  account.status === "active"
-                                    ? "bg-success-muted text-success"
-                                    : account.status === "reconnect_required"
-                                      ? "bg-warning-muted text-warning"
-                                      : "bg-muted text-muted-foreground"
-                                }`}
-                              >
-                                {accountStatusLabel(account.status)}
-                              </span>
-                              {isDefaultForAutomation && (
-                                <span className="rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">
-                                  Default for automation
-                                </span>
-                              )}
-                            </div>
-                            <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                              <span
-                                className="whitespace-nowrap"
-                                title={
-                                  account.lastVerifiedAt
-                                    ? dateLabel(account.lastVerifiedAt)
-                                    : undefined
-                                }
-                              >
-                                Verified {relativeDateLabel(account.lastVerifiedAt)}
-                              </span>
-                              <span
-                                className="whitespace-nowrap"
-                                title={
-                                  account.lastUsedAt ? dateLabel(account.lastUsedAt) : undefined
-                                }
-                              >
-                                Used {relativeDateLabel(account.lastUsedAt)}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                        {canManage && (
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {account.status === "reconnect_required" && (
-                              <Button
-                                size="xs"
-                                disabled={saving}
-                                onClick={() =>
-                                  beginConnection(
-                                    CONNECTION_STRATEGIES[account.provider].reconnect(account)
-                                  )
-                                }
-                              >
-                                Reconnect
-                              </Button>
-                            )}
-                            {account.status === "disabled" && (
-                              <Button
-                                size="xs"
-                                disabled={saving}
-                                onClick={() =>
-                                  void run(
-                                    () => runProviderAccountAction(account.id, "enable"),
-                                    "Account enabled"
-                                  )
-                                }
-                              >
-                                Enable
-                              </Button>
-                            )}
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
-                                <Button
-                                  size="icon"
-                                  variant="subtle"
-                                  className="size-7"
-                                  aria-label={`More actions for ${account.displayName}`}
-                                  disabled={saving}
-                                >
-                                  <MoreIcon className="size-4" />
-                                </Button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end">
-                                {account.status !== "reconnect_required" && (
-                                  <DropdownMenuItem
-                                    disabled={saving}
-                                    onSelect={() =>
-                                      beginConnection(
-                                        CONNECTION_STRATEGIES[account.provider].reconnect(account)
-                                      )
-                                    }
-                                  >
-                                    Reconnect
-                                  </DropdownMenuItem>
-                                )}
-                                {supportsVerify(account.provider) && (
-                                  <DropdownMenuItem
-                                    disabled={saving || account.status !== "active"}
-                                    onSelect={() =>
-                                      void run(
-                                        () => runProviderAccountAction(account.id, "verify"),
-                                        "Account verified"
-                                      )
-                                    }
-                                  >
-                                    Verify
-                                  </DropdownMenuItem>
-                                )}
-                                {account.status === "active" && !isDefault && (
-                                  <DropdownMenuItem
-                                    disabled={saving}
-                                    onSelect={() =>
-                                      void run(
-                                        () =>
-                                          setProviderAccountDefault(
-                                            account.provider,
-                                            account.id,
-                                            providerDefault?.unattendedMode ?? "provider_account"
-                                          ),
-                                        "Default updated"
-                                      )
-                                    }
-                                  >
-                                    Make default
-                                  </DropdownMenuItem>
-                                )}
-                                <DropdownMenuItem
-                                  disabled={saving}
-                                  onSelect={() => {
-                                    if (operationInFlightRef.current) return;
-                                    const displayName = window
-                                      .prompt("Account name", account.displayName)
-                                      ?.trim();
-                                    if (displayName)
-                                      void run(
-                                        () => renameProviderAccount(account.id, displayName),
-                                        "Account renamed"
-                                      );
-                                  }}
-                                >
-                                  Rename
-                                </DropdownMenuItem>
-                                {externalAccountId && (
-                                  <DropdownMenuItem
-                                    onSelect={() =>
-                                      void navigator.clipboard
-                                        .writeText(externalAccountId)
-                                        .then(() => toast.success("Account ID copied"))
-                                        .catch(() => toast.error("Failed to copy account ID"))
-                                    }
-                                  >
-                                    Copy account ID
-                                  </DropdownMenuItem>
-                                )}
-                                <DropdownMenuSeparator />
-                                {account.status === "active" && (
-                                  <DropdownMenuItem
-                                    disabled={saving}
-                                    onSelect={() =>
-                                      beginConfirmation({ account, action: "disable" })
-                                    }
-                                  >
-                                    Disable
-                                  </DropdownMenuItem>
-                                )}
-                                <DropdownMenuItem
-                                  className="text-destructive focus:text-destructive"
-                                  disabled={saving}
-                                  onSelect={() => beginConfirmation({ account, action: "archive" })}
-                                >
-                                  Archive
-                                </DropdownMenuItem>
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                          </div>
-                        )}
-                      </div>
-                      {account.status !== "active" && (
-                        <p
-                          className={`mt-3 rounded-md px-3 py-2 text-xs ${
-                            account.status === "reconnect_required"
-                              ? "bg-warning-muted text-warning"
-                              : "bg-muted text-muted-foreground"
-                          }`}
-                        >
-                          {account.status === "reconnect_required"
-                            ? "This account cannot start new sessions until it is reconnected."
-                            : "This account is disabled and is not available for new sessions."}
-                        </p>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+              <div className="divide-y divide-border-muted">{ownAccounts.map(renderAccount)}</div>
             )}
           </section>
 
           <section className="overflow-hidden rounded-md border border-border-muted">
             <div className="border-b border-border-muted p-4">
-              <h3 className="font-medium text-foreground">Automated sessions</h3>
+              <h3 className="font-medium text-foreground">Your defaults</h3>
               <p className="mt-1 text-xs text-muted-foreground">
-                Choose credentials for sessions started by automations, bots, or other agents.
+                Your sessions use your default account unless you pick another when starting one.
+                Without a default they use the provider&apos;s API key. Automations never use
+                defaults.
               </p>
             </div>
             <div className="divide-y divide-border-muted">
@@ -578,13 +609,17 @@ export function ProviderAccountsSettings() {
                 const providerDefault = defaults.find(
                   (item) => item.provider === provider.provider
                 );
-                const defaultAccount = accounts.find(
+                const choices = ownAccounts.filter((account) =>
+                  isSelectableProviderAccount(account, provider.provider)
+                );
+                const defaultAvailable = choices.some(
                   (account) => account.id === providerDefault?.providerAccountId
                 );
+                const locked = !canManageOwn || saving;
                 return (
                   <div
                     key={provider.provider}
-                    className="grid gap-3 p-4 sm:grid-cols-[minmax(8rem,0.6fr)_1fr] sm:items-end"
+                    className="grid gap-3 p-4 sm:grid-cols-[minmax(8rem,0.6fr)_1fr_1fr] sm:items-end"
                   >
                     <div className="flex items-center gap-2 self-center font-medium text-foreground">
                       <SubscriptionProviderIcon
@@ -594,59 +629,99 @@ export function ProviderAccountsSettings() {
                       {provider.subscriptionName}
                     </div>
                     <div>
-                      {providerDefault ? (
-                        <>
-                          <Label htmlFor={`unattended-${provider.provider}`}>
-                            Automated authentication
-                          </Label>
-                          <Select
-                            disabled={!canManage || saving}
-                            value={providerDefault.unattendedMode}
-                            onValueChange={(value: "provider_account" | "api_key") => {
-                              if (!operationInFlightRef.current)
-                                void run(
-                                  () =>
-                                    setProviderAccountDefault(
-                                      provider.provider,
-                                      providerDefault.providerAccountId,
-                                      value
-                                    ),
-                                  "Authentication updated"
-                                );
-                            }}
-                          >
-                            <SelectTrigger id={`unattended-${provider.provider}`}>
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="provider_account">
-                                Use default: {defaultAccount?.displayName ?? "Unavailable account"}
-                              </SelectItem>
-                              <SelectItem value="api_key">No account (API key)</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </>
-                      ) : (
-                        <div className="rounded-md border border-dashed border-border-muted px-3 py-2">
-                          <p className="text-xs font-medium text-muted-foreground">
-                            Automated authentication
-                          </p>
-                          <p className="text-sm text-foreground">No default account selected</p>
-                          <p className="mt-0.5 text-xs text-muted-foreground">
-                            Choose Make default from an account above.
-                          </p>
-                        </div>
-                      )}
+                      <Label htmlFor={`default-${provider.provider}`}>Default account</Label>
+                      <Select
+                        disabled={locked}
+                        value={providerDefault?.providerAccountId ?? NO_DEFAULT}
+                        onValueChange={(value) => {
+                          if (operationInFlightRef.current) return;
+                          if (value === NO_DEFAULT) {
+                            void run(
+                              () => clearProviderAccountDefault(provider.provider),
+                              "Default cleared"
+                            );
+                          } else {
+                            void run(
+                              () =>
+                                setProviderAccountDefault(
+                                  provider.provider,
+                                  value,
+                                  providerDefault?.unattendedMode ?? "provider_account"
+                                ),
+                              "Default updated"
+                            );
+                          }
+                        }}
+                      >
+                        <SelectTrigger id={`default-${provider.provider}`}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={NO_DEFAULT}>No default (API key)</SelectItem>
+                          {providerDefault && !defaultAvailable && (
+                            <SelectItem value={providerDefault.providerAccountId}>
+                              Unavailable account
+                            </SelectItem>
+                          )}
+                          {choices.map((account) => (
+                            <SelectItem key={account.id} value={account.id}>
+                              {account.displayName}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div>
+                      <Label htmlFor={`unattended-${provider.provider}`}>Bot sessions</Label>
+                      <Select
+                        disabled={locked || !providerDefault}
+                        value={providerDefault?.unattendedMode ?? "api_key"}
+                        onValueChange={(value: "provider_account" | "api_key") => {
+                          if (!operationInFlightRef.current && providerDefault)
+                            void run(
+                              () =>
+                                setProviderAccountDefault(
+                                  provider.provider,
+                                  providerDefault.providerAccountId,
+                                  value
+                                ),
+                              "Default updated"
+                            );
+                        }}
+                      >
+                        <SelectTrigger id={`unattended-${provider.provider}`}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="provider_account">Use my default account</SelectItem>
+                          <SelectItem value="api_key">Use the API key</SelectItem>
+                        </SelectContent>
+                      </Select>
                     </div>
                   </div>
                 );
               })}
             </div>
           </section>
+
+          {othersAccounts.length > 0 && (
+            <section className="overflow-hidden rounded-md border border-border-muted">
+              <div className="border-b border-border-muted p-4">
+                <h3 className="font-medium text-foreground">Other members&apos; accounts</h3>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Not usable by you. Each account runs sessions only for its owner. You can disable,
+                  enable, or archive them, but only the owner can rename, verify, or reconnect.
+                </p>
+              </div>
+              <div className="divide-y divide-border-muted">
+                {othersAccounts.map(renderAccount)}
+              </div>
+            </section>
+          )}
         </>
       )}
 
-      {canManage && connection?.kind === "device" && (
+      {canManageOwn && connection?.kind === "device" && (
         <ProviderDeviceAuthorizationDialog
           key={connectionKey(connection.target)}
           target={connection.target}
@@ -662,7 +737,7 @@ export function ProviderAccountsSettings() {
         />
       )}
 
-      {canManage && connection?.kind === "authorization-code" && (
+      {canManageOwn && connection?.kind === "authorization-code" && (
         <ProviderAuthorizationCodeDialog
           key={connectionKey(connection.target)}
           target={connection.target}
@@ -697,7 +772,7 @@ export function ProviderAccountsSettings() {
         />
       )}
 
-      {canManage && connection?.kind === "legacy-xai" && (
+      {canManageOwn && connection?.kind === "legacy-xai" && (
         <LegacyReconnectForm
           key={connection.account.id}
           account={connection.account}
@@ -716,7 +791,7 @@ export function ProviderAccountsSettings() {
         />
       )}
 
-      <AlertDialog open={canManage && !!confirm} onOpenChange={(open) => !open && setConfirm(null)}>
+      <AlertDialog open={!!confirm} onOpenChange={(open) => !open && setConfirm(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -726,7 +801,8 @@ export function ProviderAccountsSettings() {
               {confirm?.account.provider === "anthropic"
                 ? ANTHROPIC_CREDENTIAL_ROTATION_WARNING
                 : "Running sessions may retain issued access until it expires."}{" "}
-              Defaults and pinned automations can cause a conflict and must be updated first.
+              It stops being its owner&apos;s default, and automations pinned to it fail until they
+              are changed.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

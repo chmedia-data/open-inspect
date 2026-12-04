@@ -8,10 +8,11 @@ Accounts**; OpenCode Zen and OpenCode Go require `OPENCODE_API_KEY`; Kimi Coding
 `KIMI_API_KEY`; Z.AI Coding Plan requires `ZHIPU_API_KEY`; DeepSeek requires `DEEPSEEK_API_KEY`;
 Amazon Bedrock requires `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION`.
 
-OpenAI, xAI and Anthropic session selectors offer provider policy, any active connected account, and
-API-key mode. Automation editors can resolve defaults on each run or pin an account/API-key choice.
-Unattended Slack, GitHub, Linear, and unpinned automation launches follow the provider's configured
-unattended mode. For Anthropic that policy reaches only Claude Agent sessions. GitHub and Linear
+OpenAI, xAI and Anthropic session selectors offer your own default, your own active connected
+accounts, and API-key mode; provider accounts are personal and never shared. Automation editors run
+unpinned providers on the API key, or pin one of the owner's own accounts on a user-owned
+automation. Unattended Slack, GitHub, and Linear launches follow the triggering member's own default
+and unattended mode. For Anthropic that reaches only Claude Agent sessions. GitHub and Linear
 launches run on the harness chosen in their integration settings, and Slack launches on the user's
 App Home harness or the Slack setting, OpenCode by default. An OpenCode launch uses the API key.
 

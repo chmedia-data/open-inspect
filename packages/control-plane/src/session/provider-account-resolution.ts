@@ -17,6 +17,7 @@ import {
   ProviderAccountSelectionPolicy,
   type ProviderAccountAdapterLookup,
 } from "../model-provider-accounts/selection-policy";
+import { canUseProviderAccount } from "../model-provider-accounts/account-access";
 
 interface ProviderAccountResolutionStores {
   defaults: Pick<ProviderDefaultStore, "get">;
@@ -25,7 +26,7 @@ interface ProviderAccountResolutionStores {
 }
 
 /**
- * What a provider resolves to when nothing was selected and no default exists.
+ * What a provider resolves to when nothing was selected and the user has no default.
  * OpenAI and xAI keep the legacy scoped-OAuth path their plugins understand;
  * Anthropic never had one, so it falls back to the API key (the platform key
  * or a user secret), never to a placeholder.
@@ -46,12 +47,24 @@ export interface ProviderAccountResolutionInput {
   explicit?: ModelProviderSelections;
   unattended: boolean;
   /**
-   * The session's harness. An installation default only applies where the
-   * harness can select a provider account; otherwise the provider resolves
-   * to api_key (selectionSource "harness_fallback") rather than binding an
-   * account the harness cannot use.
+   * The session's harness. A default only applies where the harness can
+   * select a provider account; otherwise the provider resolves to api_key
+   * (selectionSource "harness_fallback") rather than binding an account the
+   * harness cannot use.
    */
   harness: HarnessId;
+  /**
+   * The person the session runs for: its creator, or the human behind a bot or token. A
+   * subscription seat is personal, so an explicit selection must be this user's own account
+   * and only this user's default applies. Null (an unidentified actor) binds no account.
+   */
+  userId: string | null;
+  /**
+   * Whether a provider with no explicit selection may pick up the user's default. Automations
+   * pass false: an unattended run never takes a subscription implicitly, so an unpinned
+   * provider runs on its API key.
+   */
+  useDefaults?: boolean;
 }
 
 function apiKey(
@@ -61,6 +74,10 @@ function apiKey(
   return { provider, authMode: "api_key", selectionSource };
 }
 
+/**
+ * Resolution order per provider: the explicit selection (the user's own account), then the
+ * user's own default, then the API key or legacy fallback.
+ */
 async function resolveProvider(
   provider: SubscriptionProviderId,
   input: ProviderAccountResolutionInput,
@@ -78,7 +95,7 @@ async function resolveProvider(
   const explicit = input.explicit?.[provider];
   if (explicit?.mode === "api_key") return apiKey(provider, "explicit");
   if (explicit?.mode === "provider_account") {
-    const account = await policy.validateSelection(provider, explicit.accountId);
+    const account = await policy.validateSelection(provider, explicit.accountId, input.userId);
     return {
       provider,
       authMode: "provider_account",
@@ -86,9 +103,15 @@ async function resolveProvider(
       selectionSource: "explicit",
     };
   }
+  if (input.useDefaults === false) return apiKey(provider, "automation_api_key");
 
-  const providerDefault = await stores.defaults.get(provider);
-  if (!providerDefault) {
+  const userDefault =
+    input.userId === null ? null : await stores.defaults.get(input.userId, provider);
+  const account =
+    userDefault === null
+      ? null
+      : await policy.validateDefault(provider, userDefault.providerAccountId, input.userId);
+  if (!userDefault || !account) {
     // A strict harness has no legacy scoped-OAuth path; with nothing selected it
     // runs on the API key (platform key or user secret), as Anthropic does.
     if (capabilities.selectionPolicy === "strict") return apiKey(provider, "api_key_fallback");
@@ -97,16 +120,14 @@ async function resolveProvider(
   if (!harnessSupportsProviderAuth(input.harness, provider, "provider_account")) {
     return apiKey(provider, "harness_fallback");
   }
-  if (input.unattended && providerDefault.unattendedMode === "api_key") {
+  if (input.unattended && userDefault.unattendedMode === "api_key") {
     return apiKey(provider, "unattended_policy");
   }
-
-  const account = await policy.validateDefault(provider, providerDefault.providerAccountId);
   return {
     provider,
     authMode: "provider_account",
     providerAccountId: account.id,
-    selectionSource: input.unattended ? "unattended_policy" : "installation_default",
+    selectionSource: input.unattended ? "unattended_policy" : "user_default",
   };
 }
 
@@ -124,9 +145,42 @@ export function resolveSessionProviderAuth(
   db: SqlDatabase,
   input: ProviderAccountResolutionInput
 ): Promise<SessionModelProviderAuthInput[]> {
-  return resolveProviderAccountSelections(input, {
+  return resolveProviderAccountSelections(input, defaultResolutionStores(db));
+}
+
+function defaultResolutionStores(db: SqlDatabase): ProviderAccountResolutionStores {
+  return {
     defaults: new ProviderDefaultStore(db),
     accounts: new ModelProviderAccountStore(db),
     adapters: modelProviderAccountAdapterRegistry,
-  });
+  };
+}
+
+/**
+ * A child session inherits its parent's bindings only where its own creator owns the bound
+ * account. Every other provider-account binding resolves afresh for the child's creator, so a
+ * collaborator's child never runs on the parent owner's subscription.
+ */
+export async function reconcileInheritedProviderAuthSelections(
+  inherited: readonly SessionModelProviderAuthInput[],
+  input: Omit<ProviderAccountResolutionInput, "explicit">,
+  stores: ProviderAccountResolutionStores
+): Promise<SessionModelProviderAuthInput[]> {
+  const policy = new ProviderAccountSelectionPolicy(stores.accounts, stores.adapters);
+  return Promise.all(
+    inherited.map(async (auth) => {
+      if (auth.authMode !== "provider_account" || !auth.providerAccountId) return auth;
+      const account = await stores.accounts.getById(auth.providerAccountId);
+      if (account && canUseProviderAccount(input.userId, account)) return auth;
+      return resolveProvider(auth.provider, input, stores, policy);
+    })
+  );
+}
+
+export function reconcileInheritedProviderAuth(
+  db: SqlDatabase,
+  inherited: readonly SessionModelProviderAuthInput[],
+  input: Omit<ProviderAccountResolutionInput, "explicit">
+): Promise<SessionModelProviderAuthInput[]> {
+  return reconcileInheritedProviderAuthSelections(inherited, input, defaultResolutionStores(db));
 }

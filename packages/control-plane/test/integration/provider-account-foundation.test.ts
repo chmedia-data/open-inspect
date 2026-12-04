@@ -1,5 +1,5 @@
 import { env } from "cloudflare:test";
-import { sqlDatabase } from "./helpers";
+import { PROVIDER_ACCOUNT_OWNER_ID, seedProviderAccountOwner, sqlDatabase } from "./helpers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { generateEncryptionKey } from "../../src/auth/crypto";
 import { ModelProviderAccountStore } from "../../src/db/model-provider-accounts";
@@ -10,6 +10,7 @@ import { D1ModelProviderAccountAtomicWriter } from "../../src/db/model-provider-
 import { cleanD1Tables } from "./cleanup";
 
 const now = 1_700_000_000_000;
+const OWNER = PROVIDER_ACCOUNT_OWNER_ID;
 
 async function seedSession(id: string): Promise<void> {
   await env.DB.prepare(
@@ -35,15 +36,19 @@ async function seedAutomation(id: string): Promise<void> {
 }
 
 describe("provider account migration and stores", () => {
-  beforeEach(cleanD1Tables);
+  beforeEach(async () => {
+    await cleanD1Tables();
+    await seedProviderAccountOwner();
+  });
 
-  it("creates all five provider-account tables", async () => {
+  it("creates the provider-account tables with per-user defaults", async () => {
     const result = await env.DB.prepare(
       `SELECT name FROM sqlite_master
        WHERE type = 'table' AND name IN (
          'model_provider_accounts',
          'model_provider_account_credentials',
          'model_provider_account_defaults',
+         'user_model_provider_defaults',
          'session_model_provider_auth',
          'automation_model_provider_auth'
        ) ORDER BY name`
@@ -52,14 +57,31 @@ describe("provider account migration and stores", () => {
     expect(result.results.map((row) => row.name)).toEqual([
       "automation_model_provider_auth",
       "model_provider_account_credentials",
-      "model_provider_account_defaults",
       "model_provider_accounts",
       "session_model_provider_auth",
+      "user_model_provider_defaults",
+    ]);
+    const triggers = await env.DB.prepare(
+      `SELECT name FROM sqlite_master
+       WHERE type = 'trigger' AND name IN (
+         'model_provider_accounts_protect_default',
+         'model_provider_accounts_owner_is_immutable',
+         'model_provider_accounts_prune_defaults_on_retire',
+         'user_model_provider_defaults_owner_insert',
+         'user_model_provider_defaults_owner_update'
+       ) ORDER BY name`
+    ).all<{ name: string }>();
+    expect(triggers.results.map((row) => row.name)).toEqual([
+      "model_provider_accounts_owner_is_immutable",
+      "model_provider_accounts_prune_defaults_on_retire",
+      "user_model_provider_defaults_owner_insert",
+      "user_model_provider_defaults_owner_update",
     ]);
     const accountColumns = await env.DB.prepare("PRAGMA table_info(model_provider_accounts)").all<{
       name: string;
     }>();
     const accountColumnNames = accountColumns.results.map((column) => column.name);
+    expect(accountColumnNames).toContain("owner_user_id");
     expect(accountColumnNames).not.toContain("external_account_kind");
     expect(accountColumnNames).not.toContain("provider_metadata");
     const sessionAuthColumns = await env.DB.prepare(
@@ -79,6 +101,7 @@ describe("provider account migration and stores", () => {
       provider: "openai",
       displayName: "Team ChatGPT",
       externalAccountId: "acct-1",
+      ownerUserId: OWNER,
       now,
     });
     await credentials.create({
@@ -95,6 +118,7 @@ describe("provider account migration and stores", () => {
         id: "account-1",
         provider: "openai",
         displayName: "Team ChatGPT",
+        ownerUserId: OWNER,
         status: "active",
       })
     );
@@ -139,6 +163,7 @@ describe("provider account migration and stores", () => {
           provider: "openai",
           displayName: "Atomic",
           externalAccountId: "acct-atomic",
+          ownerUserId: "user-1",
           actorId: "user-1",
           now,
           credential: {
@@ -154,9 +179,10 @@ describe("provider account migration and stores", () => {
     await expect(
       new ModelProviderAccountStore(env.DB).getById("atomic-create")
     ).resolves.toBeNull();
+    await expect(new ProviderDefaultStore(env.DB).list("user-1")).resolves.toEqual([]);
   });
 
-  it("defaults only the first active account created for a provider", async () => {
+  it("makes only an owner's first active account for a provider their default", async () => {
     const writer = new D1ModelProviderAccountAtomicWriter(env.DB, generateEncryptionKey());
     await env.DB.prepare(
       `INSERT INTO users (id, display_name, email, created_at, updated_at)
@@ -164,12 +190,14 @@ describe("provider account migration and stores", () => {
     )
       .bind(now, now)
       .run();
+    await seedProviderAccountOwner("user-2");
 
     const first = await writer.createAccountWithCredential({
       id: "first-account",
       provider: "xai",
       displayName: "First",
       externalAccountId: "first-external",
+      ownerUserId: "user-1",
       actorId: "user-1",
       now,
       credential: { credentialSchemaVersion: 1, payload: { refreshToken: "first" } },
@@ -179,17 +207,40 @@ describe("provider account migration and stores", () => {
       provider: "xai",
       displayName: "Second",
       externalAccountId: "second-external",
+      ownerUserId: "user-1",
       actorId: "user-1",
       now: now + 1,
       credential: { credentialSchemaVersion: 1, payload: { refreshToken: "second" } },
     });
-
-    expect(first.id).toBe("first-account");
-    expect(second.id).toBe("second-account");
-    await expect(new ProviderDefaultStore(env.DB).get("xai")).resolves.toMatchObject({
-      providerAccountId: "first-account",
-      unattendedMode: "provider_account",
+    const otherOwners = await writer.createAccountWithCredential({
+      id: "other-owner-account",
+      provider: "xai",
+      displayName: "Other owner",
+      externalAccountId: "other-owner-external",
+      ownerUserId: "user-2",
+      actorId: "user-2",
+      now: now + 2,
+      credential: { credentialSchemaVersion: 1, payload: { refreshToken: "other" } },
     });
+
+    expect(first).toMatchObject({ id: "first-account", ownerUserId: "user-1" });
+    expect(second).toMatchObject({ id: "second-account", ownerUserId: "user-1" });
+    expect(otherOwners).toMatchObject({ id: "other-owner-account", ownerUserId: "user-2" });
+    const defaults = new ProviderDefaultStore(env.DB);
+    await expect(defaults.list("user-1")).resolves.toEqual([
+      expect.objectContaining({
+        provider: "xai",
+        providerAccountId: "first-account",
+        unattendedMode: "provider_account",
+      }),
+    ]);
+    await expect(defaults.list("user-2")).resolves.toEqual([
+      expect.objectContaining({
+        provider: "xai",
+        providerAccountId: "other-owner-account",
+        unattendedMode: "provider_account",
+      }),
+    ]);
   });
 
   it("creates one default when first accounts are connected concurrently", async () => {
@@ -208,6 +259,7 @@ describe("provider account migration and stores", () => {
           provider: "xai",
           displayName: id,
           externalAccountId: `${id}-external`,
+          ownerUserId: "user-1",
           actorId: "user-1",
           now,
           credential: { credentialSchemaVersion: 1, payload: { refreshToken: id } },
@@ -215,8 +267,9 @@ describe("provider account migration and stores", () => {
       )
     );
 
-    const providerDefault = await new ProviderDefaultStore(env.DB).get("xai");
-    expect(created.map((account) => account.id)).toContain(providerDefault?.providerAccountId);
+    const defaults = await new ProviderDefaultStore(env.DB).list("user-1");
+    expect(defaults).toHaveLength(1);
+    expect(created.map((account) => account.id)).toContain(defaults[0]?.providerAccountId);
   });
 
   it("atomically completes verification account state and fenced credentials", async () => {
@@ -229,6 +282,7 @@ describe("provider account migration and stores", () => {
       provider: "openai",
       displayName: "Atomic verify",
       externalAccountId: "acct-verify",
+      ownerUserId: OWNER,
       status: "reconnect_required",
       now,
     });
@@ -301,6 +355,7 @@ describe("provider account migration and stores", () => {
       provider: "openai",
       displayName: "Atomic reconnect",
       externalAccountId: "acct-reconnect",
+      ownerUserId: OWNER,
       status: "reconnect_required",
       now,
     });
@@ -357,6 +412,7 @@ describe("provider account migration and stores", () => {
         id: "unsupported",
         provider: "other" as never,
         displayName: "Unsupported",
+        ownerUserId: OWNER,
         now,
       })
     ).rejects.toThrow(/Unsupported model provider/);
@@ -365,6 +421,7 @@ describe("provider account migration and stores", () => {
       provider: "openai",
       displayName: "OpenAI",
       externalAccountId: "external-1",
+      ownerUserId: OWNER,
       now,
     });
     await expect(
@@ -373,25 +430,16 @@ describe("provider account migration and stores", () => {
         provider: "openai",
         displayName: "Duplicate",
         externalAccountId: "external-1",
+        ownerUserId: OWNER,
         now,
       })
     ).rejects.toThrow();
 
     const defaults = new ProviderDefaultStore(env.DB);
-    await expect(defaults.set("xai", "openai-1", "provider_account", null, now)).rejects.toThrow(
+    await expect(defaults.set(OWNER, "xai", "openai-1", "provider_account", now)).rejects.toThrow(
       /active xai account/i
     );
-    await defaults.set("openai", "openai-1", "provider_account", null, now);
-    await expect(accounts.setStatus("openai-1", "disabled", null, now)).rejects.toThrow(
-      /default account must remain active/i
-    );
-    await expect(accounts.archive("openai-1", null, now)).rejects.toThrow(
-      /default account must remain active/i
-    );
-    await expect(accounts.getById("openai-1")).resolves.toMatchObject({
-      status: "active",
-      archivedAt: null,
-    });
+    await defaults.set(OWNER, "openai", "openai-1", "provider_account", now);
     await expect(accounts.setStatus("openai-1", "reconnect_required", null, now)).resolves.toBe(
       true
     );
@@ -399,8 +447,10 @@ describe("provider account migration and stores", () => {
       status: "reconnect_required",
       archivedAt: null,
     });
+    await expect(defaults.get(OWNER, "openai")).resolves.toMatchObject({
+      providerAccountId: "openai-1",
+    });
     await expect(accounts.setStatus("openai-1", "active", null, now)).resolves.toBe(true);
-    await defaults.remove("openai");
     await expect(accounts.setStatus("openai-1", "disabled", null, now)).resolves.toBe(true);
 
     await seedSession("session-1");
@@ -431,6 +481,7 @@ describe("provider account migration and stores", () => {
       id: "account-claim",
       provider: "xai",
       displayName: "xAI",
+      ownerUserId: OWNER,
       now,
     });
     await credentials.create({
@@ -493,18 +544,107 @@ describe("provider account migration and stores", () => {
     ).toEqual({ acquired: true, generation: 3 });
   });
 
+  it("drops a user's default when its account is disabled or archived", async () => {
+    const accounts = new ModelProviderAccountStore(env.DB);
+    const defaults = new ProviderDefaultStore(env.DB);
+    for (const id of ["disabled-default", "archived-default"]) {
+      await accounts.create({ id, provider: "openai", displayName: id, ownerUserId: OWNER, now });
+    }
+
+    await defaults.set(OWNER, "openai", "disabled-default", "provider_account", now);
+    await expect(accounts.setStatus("disabled-default", "disabled", null, now + 1)).resolves.toBe(
+      true
+    );
+    await expect(defaults.get(OWNER, "openai")).resolves.toBeNull();
+    await expect(
+      defaults.set(OWNER, "openai", "disabled-default", "provider_account", now + 2)
+    ).rejects.toThrow(/active openai account/i);
+
+    await defaults.set(OWNER, "openai", "archived-default", "provider_account", now + 3);
+    await expect(accounts.archive("archived-default", null, now + 4)).resolves.toBe(true);
+    await expect(defaults.get(OWNER, "openai")).resolves.toBeNull();
+    await expect(
+      defaults.set(OWNER, "openai", "archived-default", "provider_account", now + 5)
+    ).rejects.toThrow(/active openai account/i);
+  });
+
+  it("refuses a default or owner change that would give a user another user's account", async () => {
+    const other = await seedProviderAccountOwner("other-user");
+    const accounts = new ModelProviderAccountStore(env.DB);
+    const defaults = new ProviderDefaultStore(env.DB);
+    await accounts.create({
+      id: "owners-account",
+      provider: "openai",
+      displayName: "Owner's",
+      ownerUserId: OWNER,
+      now,
+    });
+    await accounts.create({
+      id: "others-account",
+      provider: "openai",
+      displayName: "Other's",
+      ownerUserId: other,
+      now,
+    });
+
+    await expect(
+      defaults.set(other, "openai", "owners-account", "provider_account", now)
+    ).rejects.toThrow(/active openai account/i);
+    await expect(
+      env.DB.prepare(
+        `INSERT INTO user_model_provider_defaults
+           (user_id, provider, provider_account_id, unattended_mode, created_at, updated_at)
+         VALUES (?, 'openai', 'owners-account', 'provider_account', ?, ?)`
+      )
+        .bind(other, now, now)
+        .run()
+    ).rejects.toThrow(/provider default must name the user's own account/);
+    await expect(defaults.list(other)).resolves.toEqual([]);
+
+    await defaults.set(OWNER, "openai", "owners-account", "provider_account", now);
+    await expect(
+      env.DB.prepare(
+        `UPDATE user_model_provider_defaults SET provider_account_id = 'others-account'
+         WHERE user_id = ? AND provider = 'openai'`
+      )
+        .bind(OWNER)
+        .run()
+    ).rejects.toThrow(/provider default must name the user's own account/);
+    await expect(
+      env.DB.prepare(
+        `UPDATE user_model_provider_defaults SET user_id = ?
+         WHERE user_id = ? AND provider = 'openai'`
+      )
+        .bind(other, OWNER)
+        .run()
+    ).rejects.toThrow(/provider default must name the user's own account/);
+    await expect(defaults.get(OWNER, "openai")).resolves.toMatchObject({
+      providerAccountId: "owners-account",
+    });
+
+    await expect(
+      env.DB.prepare(
+        "UPDATE model_provider_accounts SET owner_user_id = NULL WHERE id = 'owners-account'"
+      ).run()
+    ).rejects.toThrow(/provider account owner cannot be cleared or assigned/);
+    await expect(accounts.getById("owners-account")).resolves.toMatchObject({
+      ownerUserId: OWNER,
+    });
+  });
+
   it("stores defaults and automation auth", async () => {
     const accounts = new ModelProviderAccountStore(env.DB);
     await accounts.create({
       id: "account-auth",
       provider: "openai",
       displayName: "OpenAI",
+      ownerUserId: OWNER,
       now,
     });
 
     const defaults = new ProviderDefaultStore(env.DB);
-    await defaults.set("openai", "account-auth", "api_key", null, now);
-    expect(await defaults.get("openai")).toEqual(
+    await defaults.set(OWNER, "openai", "account-auth", "api_key", now);
+    expect(await defaults.get(OWNER, "openai")).toEqual(
       expect.objectContaining({
         provider: "openai",
         providerAccountId: "account-auth",

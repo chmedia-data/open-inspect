@@ -23,7 +23,7 @@ export interface AutomationLaunchAdmissionServiceDeps {
   resolveTarget(automation: AutomationRow, run: AutomationRunRow): Promise<AutomationSessionTarget>;
   grants: Pick<TeamRepositoryGrantStore, "covers">;
   resolveProviderAuth(
-    automationId: string,
+    automation: AutomationRow,
     harness: HarnessId
   ): Promise<SessionModelProviderAuthInput[]>;
   validateHarness(
@@ -61,7 +61,7 @@ export class AutomationLaunchAdmissionService implements LaunchAdmissionOperatio
   async resolveProviderAuth(automation: AutomationRow): Promise<ProviderAuthSnapshot> {
     try {
       const harness = getValidHarnessOrDefault(automation.harness);
-      const providerAuth = await this.deps.resolveProviderAuth(automation.id, harness);
+      const providerAuth = await this.deps.resolveProviderAuth(automation, harness);
       await this.deps.validateHarness(
         { harness, model: automation.model, reasoningEffort: automation.reasoning_effort },
         Object.fromEntries(providerAuth.map((auth) => [auth.provider, auth.authMode]))

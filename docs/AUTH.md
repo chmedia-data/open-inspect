@@ -184,6 +184,8 @@ Open-Inspect includes four built-in roles.
 | Transfer workspace ownership                      |  Yes  |      No       |   No   |   No   |
 | View analytics                                    |  Yes  |      Yes      |  Yes   |  Yes   |
 | View provider accounts                            |  Yes  |      Yes      |  Yes   |   No   |
+| Connect and use your own provider accounts        |  Yes  |      Yes      |  Yes   |   No   |
+| Disable or archive others' provider accounts      |  Yes  |      Yes      |   No   |   No   |
 | View image-build history                          |  Yes  |      Yes      |  Yes   |  Yes   |
 | Manage personal skill profiles                    |  Yes  |      Yes      |  Yes   |   No   |
 
@@ -200,10 +202,11 @@ cannot accidentally lose all ownership.
 ### Administrator
 
 Administrators can operate the workspace day to day. They can manage members, permitted sessions,
-automations, repositories, environments, provider accounts, integrations, secrets, and the
-[personal access token](#personal-access-tokens) policy. They cannot access another person's private
-session unless added as a collaborator. They cannot transfer ownership, change who holds the Owner
-role, or suspend and restore an Owner.
+automations, repositories, environments, integrations, secrets, and the
+[personal access token](#personal-access-tokens) policy. Provider accounts are personal: an
+Administrator can see, disable, enable, and archive every member's account but can run sessions only
+on their own. They cannot access another person's private session unless added as a collaborator.
+They cannot transfer ownership, change who holds the Owner role, or suspend and restore an Owner.
 
 ### Member
 

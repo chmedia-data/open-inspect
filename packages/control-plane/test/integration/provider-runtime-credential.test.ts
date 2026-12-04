@@ -3,7 +3,13 @@ import { createExecutionContext, env } from "cloudflare:test";
 import { ProviderCredentialStore } from "../../src/db/provider-account-credentials";
 import { ModelProviderAccountStore } from "../../src/db/model-provider-accounts";
 import { cleanD1Tables } from "./cleanup";
-import { initNamedSession, routeRequest, seedSandboxAuth } from "./helpers";
+import {
+  initNamedSession,
+  PROVIDER_ACCOUNT_OWNER_ID,
+  routeRequest,
+  seedProviderAccountOwner,
+  seedSandboxAuth,
+} from "./helpers";
 
 const ANTHROPIC_ACCOUNT_ID = "a".repeat(32);
 const OPENAI_ACCOUNT_ID = "b".repeat(32);
@@ -12,10 +18,11 @@ const YEAR_MS = 365 * 24 * 60 * 60 * 1000;
 async function seedAnthropicAccount(now: number, expiresAt = now + YEAR_MS) {
   await env.DB.prepare(
     `INSERT INTO model_provider_accounts
-      (id, provider, display_name, external_account_id, status, created_at, updated_at)
-      VALUES (?, 'anthropic', 'Owner Claude', NULL, 'active', ?, ?)`
+      (id, provider, display_name, external_account_id, status, owner_user_id, created_at,
+       updated_at)
+      VALUES (?, 'anthropic', 'Owner Claude', NULL, 'active', ?, ?, ?)`
   )
-    .bind(ANTHROPIC_ACCOUNT_ID, now, now)
+    .bind(ANTHROPIC_ACCOUNT_ID, PROVIDER_ACCOUNT_OWNER_ID, now, now)
     .run();
   await new ProviderCredentialStore(env.DB, env.PROVIDER_ACCOUNTS_ENCRYPTION_KEY!).create({
     providerAccountId: ANTHROPIC_ACCOUNT_ID,
@@ -72,9 +79,7 @@ async function fetchRuntimeCredential(
 describe("stored provider secret delivery", () => {
   beforeEach(async () => {
     await cleanD1Tables();
-    await env.DB.exec(
-      "DELETE FROM model_provider_account_defaults; DELETE FROM model_provider_account_credentials; DELETE FROM model_provider_accounts;"
-    );
+    await seedProviderAccountOwner();
   });
 
   it("delivers the setup token to the bound sandbox", async () => {
@@ -143,10 +148,11 @@ describe("stored provider secret delivery", () => {
     const now = Date.now();
     await env.DB.prepare(
       `INSERT INTO model_provider_accounts
-        (id, provider, display_name, external_account_id, status, created_at, updated_at)
-        VALUES (?, 'openai', 'OpenAI', 'acct', 'active', ?, ?)`
+        (id, provider, display_name, external_account_id, status, owner_user_id, created_at,
+         updated_at)
+        VALUES (?, 'openai', 'OpenAI', 'acct', 'active', ?, ?, ?)`
     )
-      .bind(OPENAI_ACCOUNT_ID, now, now)
+      .bind(OPENAI_ACCOUNT_ID, PROVIDER_ACCOUNT_OWNER_ID, now, now)
       .run();
     const sessionName = `issuance-openai-${now}`;
     const { stub } = await initNamedSession(sessionName, {

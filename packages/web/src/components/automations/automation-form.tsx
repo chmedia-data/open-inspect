@@ -12,7 +12,7 @@ import { SUBSCRIPTION_PROVIDER_IDS } from "@open-inspect/shared/types/provider-a
 import { MAX_AUTOMATION_NAME_LENGTH } from "@open-inspect/shared/types/automations";
 import { useProviderAccounts } from "@/hooks/use-provider-accounts";
 import { ProviderAuthControls } from "@/components/provider-auth-controls";
-import { setProviderSelection } from "@/lib/provider-selection";
+import { setProviderSelection, withoutProviderAccountPins } from "@/lib/provider-selection";
 import { FieldDescription } from "./automation-form-field";
 import {
   McpServerPicker,
@@ -161,6 +161,13 @@ export function AutomationForm({
 
   // A harness switch drops pins the new harness cannot honour, so the form
   // never offers to save a configuration the server would refuse.
+  // A subscription account belongs to one person, so a team-owned automation runs on API keys
+  // only; account pins are dropped rather than saved for the server to refuse.
+  const teamOwned = teamId !== null;
+  const effectiveProviderSelections = teamOwned
+    ? withoutProviderAccountPins(providerSelections)
+    : providerSelections;
+
   const handleAgentChange = useCallback((next: AutomationAgentDraft) => {
     setAgent(next);
     setProviderSelections((current) =>
@@ -177,7 +184,7 @@ export function AutomationForm({
     draft: {
       name,
       instructions,
-      providerSelections,
+      providerSelections: effectiveProviderSelections,
       agent,
       trigger,
     },
@@ -275,20 +282,20 @@ export function AutomationForm({
           Provider authentication
         </legend>
         <FieldDescription className="mb-3">
-          Unpinned providers use defaults when each run starts. Pins are retained when the
-          configured model changes and apply only to future sessions.
+          {teamOwned
+            ? "Team-owned automations run on API keys only. A subscription account belongs to one person, so it cannot be pinned to a team's automation."
+            : "Unpinned providers run on the API key. You can pin one of your own subscription accounts instead; each run checks that it is still yours and fails if it is not. Pins are retained when the configured model changes and apply only to future sessions."}
         </FieldDescription>
         {SUBSCRIPTION_PROVIDER_IDS.map((provider) => (
           <ProviderAuthControls
             key={provider}
             provider={provider}
             harness={agent.harness}
-            accounts={providerAccounts.accounts}
-            defaultValue={providerAccounts.defaults.find((item) => item.provider === provider)}
-            value={providerSelections[provider]}
-            policyLabel="Use defaults when each run starts"
-            unattended
-            disabled={submitting}
+            accounts={teamOwned ? [] : providerAccounts.accounts}
+            value={effectiveProviderSelections[provider]}
+            policyLabel="Not pinned: API key"
+            unpinnedUsesApiKey
+            disabled={submitting || teamOwned}
             onChange={(selection) =>
               setProviderSelections((current) => setProviderSelection(current, provider, selection))
             }

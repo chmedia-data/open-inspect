@@ -3,6 +3,7 @@ import {
   SUBSCRIPTION_PROVIDER_IDS,
   type ModelProviderAccount,
   type ModelProviderAccountDefault,
+  type ModelProviderAccountListItem,
   type ModelProviderSelections,
   type ProviderAuthSelection,
   type SubscriptionProviderId,
@@ -10,6 +11,22 @@ import {
 
 export type ProviderSelectionDrafts = ModelProviderSelections;
 export const EMPTY_PROVIDER_SELECTIONS: ProviderSelectionDrafts = {};
+
+/**
+ * Whether the caller can start a session on the account: it is their own (accounts are personal,
+ * so an administrator's view of someone else's account never qualifies), active, and unarchived.
+ */
+export function isSelectableProviderAccount(
+  account: ModelProviderAccountListItem,
+  provider?: SubscriptionProviderId
+): boolean {
+  return (
+    account.usable &&
+    account.status === "active" &&
+    !account.archivedAt &&
+    (provider === undefined || account.provider === provider)
+  );
+}
 
 export type InteractiveProviderRoutingIdentity = Record<
   SubscriptionProviderId,
@@ -25,7 +42,7 @@ export type InteractiveProviderRoutingIdentity = Record<
 export function buildInteractiveProviderRoutingIdentity(
   selections: ModelProviderSelections,
   defaults: ModelProviderAccountDefault[],
-  accounts: ModelProviderAccount[]
+  accounts: ModelProviderAccountListItem[]
 ): InteractiveProviderRoutingIdentity {
   return Object.fromEntries(
     SUBSCRIPTION_PROVIDER_IDS.map((provider) => {
@@ -39,8 +56,10 @@ export function buildInteractiveProviderRoutingIdentity(
               ?.providerAccountId;
       if (!accountId) return [provider, { mode: "legacy_scoped_oauth" }];
 
+      // Someone else's account is never the caller's to run on, so it reads as unavailable.
       const account = accounts.find(
-        (candidate) => candidate.id === accountId && candidate.provider === provider
+        (candidate) =>
+          candidate.id === accountId && candidate.provider === provider && candidate.usable
       );
       return [
         provider,
@@ -68,9 +87,10 @@ export function parseStoredProviderSelections(
   }
 }
 
+/** Drops pins to accounts the caller can no longer start a session on. */
 export function reconcileProviderSelections(
   selections: ModelProviderSelections,
-  accounts: ModelProviderAccount[]
+  accounts: ModelProviderAccountListItem[]
 ): ModelProviderSelections {
   let changed = false;
   const next: ModelProviderSelections = {};
@@ -83,16 +103,30 @@ export function reconcileProviderSelections(
       selection.mode === "api_key" ||
       accounts.some(
         (account) =>
-          account.id === selection.accountId &&
-          account.provider === provider &&
-          account.status === "active" &&
-          !account.archivedAt
+          account.id === selection.accountId && isSelectableProviderAccount(account, provider)
       );
     if (available) next[provider] = selection;
     else changed = true;
   }
 
   return changed ? next : selections;
+}
+
+/** Keeps only API-key pins: what remains when no subscription account may be pinned. */
+export function withoutProviderAccountPins(
+  selections: ModelProviderSelections
+): ModelProviderSelections {
+  if (
+    !SUBSCRIPTION_PROVIDER_IDS.some((provider) => selections[provider]?.mode === "provider_account")
+  ) {
+    return selections;
+  }
+  const next: ModelProviderSelections = {};
+  for (const provider of SUBSCRIPTION_PROVIDER_IDS) {
+    const selection = selections[provider];
+    if (selection?.mode === "api_key") next[provider] = selection;
+  }
+  return next;
 }
 
 export function setProviderSelection(

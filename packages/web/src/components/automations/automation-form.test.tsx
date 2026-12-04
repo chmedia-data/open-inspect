@@ -360,6 +360,50 @@ describe("automation cron submission", () => {
     expect(onSubmit.mock.calls[0][0].providerSelections).toEqual(providerSelections);
   });
 
+  it("runs a team-owned automation on API keys and drops account pins", () => {
+    const onSubmit = vi.fn();
+    const { container } = render(
+      <AutomationForm
+        mode="edit"
+        submitting={false}
+        onSubmit={onSubmit}
+        initialValues={{
+          name: "Provider pins",
+          repositories: singleRepository,
+          model: "openai/gpt-6.1-terra",
+          instructions: "Run with pins.",
+          teamId: "team-1",
+          providerSelections: {
+            openai: { mode: "provider_account" as const, accountId: "a".repeat(32) },
+            xai: { mode: "api_key" as const },
+          },
+        }}
+      />
+    );
+
+    expect(screen.getByText(/Team-owned automations run on API keys only/)).toBeInTheDocument();
+    expect(screen.getByLabelText("OpenAI authentication")).toBeDisabled();
+    expect(screen.getByLabelText("OpenAI authentication")).toHaveTextContent("Not pinned: API key");
+    fireEvent.submit(container.querySelector("form")!);
+
+    expect(onSubmit.mock.calls[0][0].providerSelections).toEqual({ xai: { mode: "api_key" } });
+  });
+
+  it("explains that unpinned providers of a personal automation use the API key", () => {
+    render(
+      <AutomationForm
+        mode="create"
+        submitting={false}
+        onSubmit={vi.fn()}
+        initialValues={{ name: "Mine", repositories: singleRepository, instructions: "Go." }}
+      />
+    );
+
+    expect(screen.getByText(/Unpinned providers run on the API key/)).toBeInTheDocument();
+    expect(screen.getByLabelText("OpenAI authentication")).toBeEnabled();
+    expect(screen.getByLabelText("OpenAI authentication")).toHaveTextContent("Not pinned: API key");
+  });
+
   it("groups conditions under an accessible name", () => {
     render(
       <AutomationForm

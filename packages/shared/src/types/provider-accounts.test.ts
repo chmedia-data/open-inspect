@@ -214,6 +214,7 @@ describe("provider account response schemas", () => {
     displayName: "Team ChatGPT",
     externalAccountId: "acct_external",
     status: "active",
+    ownerUserId: "user-1",
     createdBy: "user-1",
     updatedBy: "user-1",
     lastVerifiedAt: 10,
@@ -225,8 +226,13 @@ describe("provider account response schemas", () => {
 
   it("accepts secret-free account, default, and session auth responses", () => {
     expect(modelProviderAccountResponseSchema.safeParse({ account }).success).toBe(true);
+    expect(
+      modelProviderAccountsResponseSchema.safeParse({
+        accounts: [{ ...account, usable: true, manageable: true }],
+      }).success
+    ).toBe(true);
     expect(modelProviderAccountsResponseSchema.safeParse({ accounts: [account] }).success).toBe(
-      true
+      false
     );
     expect(
       modelProviderAccountDefaultsResponseSchema.safeParse({
@@ -235,8 +241,6 @@ describe("provider account response schemas", () => {
             provider: "openai",
             providerAccountId: ACCOUNT_ID,
             unattendedMode: "provider_account",
-            createdBy: "user-1",
-            updatedBy: "user-1",
             createdAt: 1,
             updatedAt: 2,
           },
@@ -249,8 +253,6 @@ describe("provider account response schemas", () => {
           provider: "openai",
           providerAccountId: ACCOUNT_ID,
           unattendedMode: "provider_account",
-          createdBy: "user-1",
-          updatedBy: "user-1",
           createdAt: 1,
           updatedAt: 2,
         },

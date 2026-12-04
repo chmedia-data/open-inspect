@@ -9,7 +9,7 @@ import { resolvedPin } from "../../src/session/pinned";
 import { emptySelection } from "../../src/memory/selection";
 import { resolveSessionProviderAuth } from "../../src/session/provider-account-resolution";
 import { cleanD1Tables } from "./cleanup";
-import { waitForSandboxStatus } from "./helpers";
+import { seedProviderAccountOwner, waitForSandboxStatus } from "./helpers";
 
 const FIRST_ACCOUNT_ID = "1".repeat(32);
 const SECOND_ACCOUNT_ID = "2".repeat(32);
@@ -17,31 +17,32 @@ const SECOND_ACCOUNT_ID = "2".repeat(32);
 describe("session provider auth persistence", () => {
   beforeEach(async () => {
     await cleanD1Tables();
-    await env.DB.exec(
-      "DELETE FROM model_provider_account_defaults; DELETE FROM model_provider_account_credentials; DELETE FROM model_provider_accounts;"
-    );
   });
 
-  it("keeps the authoritative D1 snapshot when the installation default changes", async () => {
+  it("keeps the authoritative D1 snapshot when the user's default changes", async () => {
+    const ownerUserId = await seedProviderAccountOwner();
     const accounts = new ModelProviderAccountStore(env.DB);
     const defaults = new ProviderDefaultStore(env.DB);
     await accounts.create({
       id: FIRST_ACCOUNT_ID,
       provider: "openai",
       displayName: "First",
+      ownerUserId,
       now: 10,
     });
     await accounts.create({
       id: SECOND_ACCOUNT_ID,
       provider: "openai",
       displayName: "Second",
+      ownerUserId,
       now: 20,
     });
-    await defaults.set("openai", FIRST_ACCOUNT_ID, "provider_account", null, 30);
+    await defaults.set(ownerUserId, "openai", FIRST_ACCOUNT_ID, "provider_account", 30);
 
     const providerAuth = await resolveSessionProviderAuth(env.DB, {
       unattended: false,
       harness: "opencode",
+      userId: ownerUserId,
     });
     const sessionId = `provider-auth-${Date.now()}`;
     await initializeSession(
@@ -82,7 +83,7 @@ describe("session provider auth persistence", () => {
     // changing D1 state or letting Vitest tear down its module-resolution RPC.
     await waitForSandboxStatus(env.SESSION.get(env.SESSION.idFromName(sessionId)), "failed");
 
-    await defaults.set("openai", SECOND_ACCOUNT_ID, "provider_account", null, 60);
+    await defaults.set(ownerUserId, "openai", SECOND_ACCOUNT_ID, "provider_account", 60);
 
     await expect(new SessionIndexStore(env.DB).getCompleteProviderAuth(sessionId)).resolves.toEqual(
       [
@@ -91,7 +92,7 @@ describe("session provider auth persistence", () => {
           provider: "openai",
           authMode: "provider_account",
           providerAccountId: FIRST_ACCOUNT_ID,
-          selectionSource: "installation_default",
+          selectionSource: "user_default",
         },
         {
           provider: "xai",

@@ -74,6 +74,7 @@ export const PERSONAL_ACCESS_TOKEN_GRANTABILITY = {
   "memories.manage_own": "grantable",
   "models.preferences.manage": "withheld",
   "provider_accounts.manage": "withheld",
+  "provider_accounts.manage_own": "withheld",
   "provider_accounts.read": "grantable",
   "repositories.images.manage": "withheld",
   "repositories.read": "grantable",

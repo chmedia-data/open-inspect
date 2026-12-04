@@ -327,7 +327,8 @@ async function handleCreateAutomation(
   try {
     providerSelections = await parseAndValidateAutomationProviderSelections(
       ctx.db,
-      selectHarnessProviderSelections(harness, body.providerSelections ?? {})
+      selectHarnessProviderSelections(harness, body.providerSelections ?? {}),
+      { userId: resolvedUserId, ownerTeamId }
     );
   } catch (e) {
     if (e instanceof AutomationProviderSelectionError) return error(e.message, 400);
@@ -343,7 +344,10 @@ async function handleCreateAutomation(
   );
   if (harnessAuthIncompatibility) return error(harnessAuthIncompatibility.message, 400);
   try {
-    await validateHarnessAutomationAuth(ctx.db, harness, model, providerSelections);
+    await validateHarnessAutomationAuth(ctx.db, harness, model, providerSelections, {
+      userId: resolvedUserId,
+      ownerTeamId,
+    });
   } catch (cause) {
     if (
       cause instanceof HarnessAdmissionError ||
@@ -548,7 +552,8 @@ async function handleUpdateAutomation(
         selectHarnessProviderSelections(
           getValidHarnessOrDefault(body.harness ?? existing.harness),
           body.providerSelections
-        )
+        ),
+        { userId: existing.user_id, ownerTeamId: existing.owner_team_id }
       );
     } catch (e) {
       if (e instanceof AutomationProviderSelectionError) return error(e.message, 400);
@@ -647,7 +652,8 @@ async function handleUpdateAutomation(
         ctx.db,
         nextHarness,
         updatedSelection.model,
-        nextProviderSelections ?? {}
+        nextProviderSelections ?? {},
+        { userId: existing.user_id, ownerTeamId: existing.owner_team_id }
       );
   } catch (cause) {
     if (

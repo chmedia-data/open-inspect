@@ -28,6 +28,7 @@ function account(overrides: Partial<ModelProviderAccount> = {}): ModelProviderAc
     displayName: "Primary",
     externalAccountId: "external-1",
     status: "active",
+    ownerUserId: "owner-1",
     createdBy: null,
     updatedBy: null,
     lastVerifiedAt: null,

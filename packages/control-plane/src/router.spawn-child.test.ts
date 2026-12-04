@@ -52,6 +52,14 @@ vi.mock("./db/user-store", () => ({
 
 vi.mock("./session/integration-settings-resolution", () => integrationSettingsMocks);
 
+const providerAuthMocks = vi.hoisted(() => ({
+  reconcileInheritedProviderAuth: vi.fn(async (_db: unknown, inherited: unknown) => inherited),
+}));
+vi.mock("./session/provider-account-resolution", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  reconcileInheritedProviderAuth: providerAuthMocks.reconcileInheritedProviderAuth,
+}));
+
 vi.mock("./routes/shared", async (importOriginal) => {
   const actual = await importOriginal<typeof SharedRoutes>();
   return { ...actual, resolveRepoOrError: vi.fn() };
@@ -157,8 +165,49 @@ describe("handleSpawnChild prompt enqueue handling", () => {
     integrationSettingsMocks.resolveCodeServerEnabled.mockResolvedValue(false);
     integrationSettingsMocks.resolveVncEnabled.mockResolvedValue(false);
     integrationSettingsMocks.resolveSandboxSettings.mockResolvedValue({});
+    providerAuthMocks.reconcileInheritedProviderAuth.mockImplementation(
+      async (_db: unknown, inherited: unknown) => inherited
+    );
   });
   afterEach(() => vi.restoreAllMocks());
+
+  it("re-resolves a binding the child's creator does not own and marks only kept ones inherited", async () => {
+    const store = makeStore();
+    vi.mocked(SessionIndexStore).mockImplementation(function () {
+      return store as never;
+    });
+    const replacement = {
+      provider: "openai" as const,
+      authMode: "api_key" as const,
+      selectionSource: "api_key_fallback",
+    };
+    providerAuthMocks.reconcileInheritedProviderAuth.mockImplementation(
+      async (_db: unknown, inherited: unknown) => [
+        replacement,
+        (inherited as typeof parentProviderAuth)[1],
+      ]
+    );
+    const { env } = makeSuccessfulEnv(spawnContext);
+
+    const response = await makeRequest(env);
+
+    expect(response.status).toBe(201);
+    expect(providerAuthMocks.reconcileInheritedProviderAuth).toHaveBeenCalledWith(
+      expect.anything(),
+      parentProviderAuth,
+      expect.objectContaining({
+        userId: "canonical-user-123",
+        unattended: true,
+        harness: "opencode",
+        useDefaults: true,
+      })
+    );
+    expect(store.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerAuth: [replacement, { ...parentProviderAuth[1], inheritedFromSessionId: parentId }],
+      })
+    );
+  });
 
   it("copies the exact parent provider auth snapshot with immediate inheritance", async () => {
     const store = makeStore();

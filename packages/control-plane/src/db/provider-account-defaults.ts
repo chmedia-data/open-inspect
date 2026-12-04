@@ -14,22 +14,15 @@ import { z } from "zod";
 export type ProviderUnattendedMode = ProviderAuthMode;
 export type ProviderDefault = ModelProviderAccountDefault;
 
-const auditUserIdSchema = z.string().min(1).nullable();
+const userIdSchema = z.string().min(1);
 const timestampMsSchema = z.number().int().nonnegative();
 
 const providerDefaultRowSchema = z.object({
   provider: subscriptionProviderIdSchema,
   provider_account_id: z.string().min(1),
   unattended_mode: providerAuthModeSchema,
-  created_by: auditUserIdSchema,
-  updated_by: auditUserIdSchema,
   created_at: timestampMsSchema,
   updated_at: timestampMsSchema,
-});
-
-const providerDefaultWriteSchema = z.object({
-  actorId: auditUserIdSchema,
-  now: timestampMsSchema,
 });
 
 type DefaultRow = z.infer<typeof providerDefaultRowSchema>;
@@ -40,9 +33,10 @@ function parseDefaultRow(row: unknown): DefaultRow {
   throw new Error("Invalid provider default row");
 }
 
-function assertValidDefaultWrite(actorId: string | null, now: number): void {
-  const parsed = providerDefaultWriteSchema.safeParse({ actorId, now });
-  if (!parsed.success) throw new Error("Invalid provider default write");
+function assertValidDefaultWrite(userId: string, now: number): void {
+  if (!userIdSchema.safeParse(userId).success || !timestampMsSchema.safeParse(now).success) {
+    throw new Error("Invalid provider default write");
+  }
 }
 
 function toDefault(row: DefaultRow): ProviderDefault {
@@ -51,8 +45,6 @@ function toDefault(row: DefaultRow): ProviderDefault {
     provider: row.provider,
     providerAccountId: row.provider_account_id,
     unattendedMode: row.unattended_mode,
-    createdBy: row.created_by,
-    updatedBy: row.updated_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -60,98 +52,89 @@ function toDefault(row: DefaultRow): ProviderDefault {
 
 export class ProviderDefaultConstraintError extends Error {}
 
+/**
+ * Each user's default subscription account per provider. A default always names one of the
+ * user's own active accounts: the write checks it here, and the database refuses a default
+ * for another user's account and drops a default whose account is disabled or archived.
+ */
 export class ProviderDefaultStore {
   constructor(private readonly db: SqlDatabase) {}
 
   async set(
+    userId: string,
     provider: ModelProviderId,
     providerAccountId: string,
     unattendedMode: ProviderUnattendedMode,
-    actorId: string | null,
     now = Date.now()
   ): Promise<void> {
     assertModelProviderId(provider);
-    assertValidDefaultWrite(actorId, now);
+    assertValidDefaultWrite(userId, now);
     const result = await this.db
       .prepare(
-        `INSERT INTO model_provider_account_defaults (
-           provider, provider_account_id, unattended_mode, created_by, updated_by, created_at, updated_at
+        `INSERT INTO user_model_provider_defaults (
+           user_id, provider, provider_account_id, unattended_mode, created_at, updated_at
          )
-         SELECT ?, id, ?, ?, ?, ?, ? FROM model_provider_accounts
-         WHERE id = ? AND provider = ? AND status = 'active' AND archived_at IS NULL
-         ON CONFLICT(provider) DO UPDATE SET
+         SELECT ?, provider, id, ?, ?, ? FROM model_provider_accounts
+         WHERE id = ? AND provider = ? AND owner_user_id = ?
+           AND status = 'active' AND archived_at IS NULL
+         ON CONFLICT(user_id, provider) DO UPDATE SET
            provider_account_id = excluded.provider_account_id,
            unattended_mode = excluded.unattended_mode,
-           updated_by = excluded.updated_by,
            updated_at = excluded.updated_at`
       )
-      .bind(provider, unattendedMode, actorId, actorId, now, now, providerAccountId, provider)
+      .bind(userId, unattendedMode, now, now, providerAccountId, provider, userId)
       .run();
     if (result.meta.changes === 0) {
-      throw new ProviderDefaultConstraintError(`Default requires an active ${provider} account`);
+      throw new ProviderDefaultConstraintError(
+        `Default requires one of your active ${provider} accounts`
+      );
     }
   }
 
-  bindSetForFirstActiveAccount(
+  /** Make a newly connected account its owner's default when the owner has none yet. */
+  bindSetIfMissing(
+    userId: string,
     accountId: string,
     provider: ModelProviderId,
-    actorId: string,
     now: number
   ): SqlStatement {
     assertModelProviderId(provider);
-    assertValidDefaultWrite(actorId, now);
+    assertValidDefaultWrite(userId, now);
     return this.db
       .prepare(
-        `INSERT INTO model_provider_account_defaults
-          (provider, provider_account_id, unattended_mode, created_by, updated_by,
-           created_at, updated_at)
-         SELECT ?, id, 'provider_account', ?, ?, ?, ?
+        `INSERT INTO user_model_provider_defaults
+          (user_id, provider, provider_account_id, unattended_mode, created_at, updated_at)
+         SELECT ?, provider, id, 'provider_account', ?, ?
          FROM model_provider_accounts
-         WHERE id = ? AND provider = ? AND status = 'active' AND archived_at IS NULL
-           AND NOT EXISTS (
-             SELECT 1 FROM model_provider_account_defaults WHERE provider = ?
-           )
-           AND NOT EXISTS (
-             SELECT 1 FROM model_provider_accounts
-             WHERE provider = ? AND status = 'active' AND archived_at IS NULL AND id <> ?
-           )
-         ON CONFLICT(provider) DO NOTHING`
+         WHERE id = ? AND provider = ? AND owner_user_id = ?
+           AND status = 'active' AND archived_at IS NULL
+         ON CONFLICT(user_id, provider) DO NOTHING`
       )
-      .bind(
-        provider,
-        actorId,
-        actorId,
-        now,
-        now,
-        accountId,
-        provider,
-        provider,
-        provider,
-        accountId
-      );
+      .bind(userId, now, now, accountId, provider, userId);
   }
 
-  async get(provider: ModelProviderId): Promise<ProviderDefault | null> {
+  async get(userId: string, provider: ModelProviderId): Promise<ProviderDefault | null> {
     assertModelProviderId(provider);
     const row = await this.db
-      .prepare("SELECT * FROM model_provider_account_defaults WHERE provider = ?")
-      .bind(provider)
+      .prepare("SELECT * FROM user_model_provider_defaults WHERE user_id = ? AND provider = ?")
+      .bind(userId, provider)
       .first<unknown>();
     return row ? toDefault(parseDefaultRow(row)) : null;
   }
 
-  async list(): Promise<ProviderDefault[]> {
+  async list(userId: string): Promise<ProviderDefault[]> {
     const rows = await this.db
-      .prepare("SELECT * FROM model_provider_account_defaults ORDER BY provider")
+      .prepare("SELECT * FROM user_model_provider_defaults WHERE user_id = ? ORDER BY provider")
+      .bind(userId)
       .all<unknown>();
     return rows.results.map((row) => toDefault(parseDefaultRow(row)));
   }
 
-  async remove(provider: ModelProviderId): Promise<boolean> {
+  async remove(userId: string, provider: ModelProviderId): Promise<boolean> {
     assertModelProviderId(provider);
     const result = await this.db
-      .prepare("DELETE FROM model_provider_account_defaults WHERE provider = ?")
-      .bind(provider)
+      .prepare("DELETE FROM user_model_provider_defaults WHERE user_id = ? AND provider = ?")
+      .bind(userId, provider)
       .run();
     return result.meta.changes > 0;
   }

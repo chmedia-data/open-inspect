@@ -9,6 +9,7 @@ import {
   cancelProviderAuthorizationCode,
   cancelProviderDeviceAuthorization,
   archiveProviderAccount,
+  clearProviderAccountDefault,
   completeProviderAuthorizationCode,
   connectProviderAccount,
   pollProviderDeviceAuthorization,
@@ -49,14 +50,16 @@ const account = {
   displayName: "Primary",
   externalAccountId: "external-1",
   status: "active" as const,
-  createdBy: null,
-  updatedBy: null,
+  ownerUserId: "user-1",
+  createdBy: "user-1",
+  updatedBy: "user-1",
   lastVerifiedAt: null,
   lastUsedAt: null,
   createdAt: 1,
   updatedAt: 1,
   archivedAt: null,
 };
+const accountListItem = { ...account, usable: true, manageable: true };
 
 describe("useLegacyProviderCredentials", () => {
   beforeEach(() => vi.clearAllMocks());
@@ -119,17 +122,50 @@ describe("useProviderAccounts", () => {
 
   it("clears provider resources when read permission is revoked", async () => {
     vi.mocked(browserApiFetch)
-      .mockResolvedValueOnce(Response.json({ accounts: [account] }))
+      .mockResolvedValueOnce(Response.json({ accounts: [accountListItem] }))
       .mockResolvedValueOnce(Response.json({ defaults: [] }));
 
     const { result, rerender } = renderHook(() => useProviderAccounts(), { wrapper });
-    await waitFor(() => expect(result.current.accounts).toEqual([account]));
+    await waitFor(() => expect(result.current.accounts).toEqual([accountListItem]));
 
     permissions.clear();
     rerender();
 
     expect(result.current).toMatchObject({ accounts: [], defaults: [], loading: false });
     expect(browserApiFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps another member's account visible to an administrator but not usable", async () => {
+    const othersAccount = {
+      ...account,
+      id: "b".repeat(32),
+      ownerUserId: "user-2",
+      usable: false,
+      manageable: true,
+    };
+    vi.mocked(browserApiFetch)
+      .mockResolvedValueOnce(Response.json({ accounts: [accountListItem, othersAccount] }))
+      .mockResolvedValueOnce(Response.json({ defaults: [] }));
+
+    const { result } = renderHook(() => useProviderAccounts(), { wrapper });
+
+    await waitFor(() => expect(result.current.accounts).toHaveLength(2));
+    expect(result.current.accounts.map(({ id, usable }) => ({ id, usable }))).toEqual([
+      { id: account.id, usable: true },
+      { id: othersAccount.id, usable: false },
+    ]);
+  });
+
+  it("rejects a listing without the caller's usability flags", async () => {
+    vi.mocked(browserApiFetch)
+      .mockResolvedValueOnce(Response.json({ accounts: [account] }))
+      .mockResolvedValueOnce(Response.json({ defaults: [] }));
+
+    const { result } = renderHook(() => useProviderAccounts(), { wrapper });
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.accounts).toEqual([]);
+    expect(result.current.error).toBeInstanceOf(Error);
   });
 
   it("uses the shared static provider catalog without fetching it", async () => {
@@ -177,8 +213,6 @@ describe("provider account API response boundaries", () => {
       provider: "openai",
       providerAccountId: account.id,
       unattendedMode: "provider_account",
-      createdBy: null,
-      updatedBy: null,
       createdAt: 1,
       updatedAt: 1,
     };
@@ -190,6 +224,28 @@ describe("provider account API response boundaries", () => {
     await expect(
       setProviderAccountDefault("openai", account.id, "provider_account")
     ).resolves.toEqual(providerDefault);
+    expect(browserApiFetch).toHaveBeenLastCalledWith(
+      "/api/model-provider-account-defaults/openai",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({ providerAccountId: account.id, unattendedMode: "provider_account" }),
+      })
+    );
+  });
+
+  it("clears the caller's own default with an empty DELETE", async () => {
+    vi.mocked(browserApiFetch).mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    await expect(clearProviderAccountDefault("anthropic")).resolves.toBeUndefined();
+    expect(browserApiFetch).toHaveBeenCalledWith(
+      "/api/model-provider-account-defaults/anthropic",
+      expect.objectContaining({ method: "DELETE" })
+    );
+  });
+
+  it("rejects clearing a default for an unknown provider before fetching", async () => {
+    await expect(clearProviderAccountDefault("unknown" as "openai")).rejects.toThrow();
+    expect(browserApiFetch).not.toHaveBeenCalled();
   });
 
   it("rejects malformed mutation payloads and non-204 empty responses", async () => {

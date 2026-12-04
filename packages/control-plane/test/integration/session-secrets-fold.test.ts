@@ -4,7 +4,7 @@ import { GlobalSecretsStore } from "../../src/db/global-secrets";
 import { RepoSecretsStore } from "../../src/db/repo-secrets";
 import { ModelProviderAccountStore } from "../../src/db/model-provider-accounts";
 import { cleanD1Tables } from "./cleanup";
-import { initNamedSession, initSession } from "./helpers";
+import { initNamedSession, initSession, seedProviderAccountOwner } from "./helpers";
 import { getUserEnvVars } from "./session-do-access";
 import type { SessionProviderAuthMode } from "@open-inspect/shared/types/provider-accounts";
 
@@ -31,6 +31,7 @@ async function initSessionWithProviderAuth(
         id: accountIds[provider],
         provider,
         displayName: `${provider} account`,
+        ownerUserId: await seedProviderAccountOwner(),
       });
     }
   }

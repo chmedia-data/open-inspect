@@ -349,9 +349,26 @@ describe("automation create route", () => {
 
     it.each([
       ["missing account", null, 404],
-      ["wrong provider", { provider: "xai", status: "active", archivedAt: null }, 400],
-      ["inactive account", { provider: "openai", status: "disabled", archivedAt: null }, 409],
-      ["archived account", { provider: "openai", status: "active", archivedAt: 123 }, 409],
+      [
+        "another member's account",
+        { provider: "openai", status: "active", archivedAt: null, ownerUserId: "user-2" },
+        404,
+      ],
+      [
+        "wrong provider",
+        { provider: "xai", status: "active", archivedAt: null, ownerUserId: "user-1" },
+        400,
+      ],
+      [
+        "inactive account",
+        { provider: "openai", status: "disabled", archivedAt: null, ownerUserId: "user-1" },
+        409,
+      ],
+      [
+        "archived account",
+        { provider: "openai", status: "active", archivedAt: 123, ownerUserId: "user-1" },
+        409,
+      ],
     ])("rejects a provider pin for a %s", async (_label, account, status) => {
       mockProviderAccountStore.getById.mockResolvedValue({
         id: "0123456789abcdef0123456789abcdef",
@@ -380,6 +397,7 @@ describe("automation create route", () => {
         id: "0123456789abcdef0123456789abcdef",
         provider: "anthropic",
         status: "active",
+        ownerUserId: "user-1",
         archivedAt: null,
       });
 

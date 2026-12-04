@@ -84,6 +84,12 @@ export const modelProviderAccountSchema = z.strictObject({
   displayName: z.string().min(1).max(100),
   externalAccountId: z.string().min(1).nullable(),
   status: modelProviderAccountStatusSchema,
+  /**
+   * The one user who may run sessions on the account. A subscription seat belongs to its named
+   * holder, so accounts are never shared. Null only for accounts that predate ownership and had
+   * no recorded creator; those stay disabled and usable by no one.
+   */
+  ownerUserId: z.string().min(1).nullable(),
   createdBy: z.string().min(1).nullable(),
   updatedBy: z.string().min(1).nullable(),
   lastVerifiedAt: z.number().int().nonnegative().nullable(),
@@ -126,17 +132,36 @@ export type CreateModelProviderAccountResponse = z.infer<
   typeof createModelProviderAccountResponseSchema
 >;
 
+/**
+ * An account as the caller sees it in a listing. `usable` is true only on the caller's own
+ * accounts. `manageable` says whether the caller may disable, enable, or archive it: the owner
+ * may, and so may holders of `provider_accounts.manage`, who see every account but can run
+ * sessions on none but their own.
+ */
+export const modelProviderAccountListItemSchema = modelProviderAccountSchema.extend({
+  usable: z.boolean(),
+  manageable: z.boolean(),
+});
+export type ModelProviderAccountListItem = z.infer<typeof modelProviderAccountListItemSchema>;
+
 export const modelProviderAccountsResponseSchema = z.strictObject({
-  accounts: z.array(modelProviderAccountSchema),
+  accounts: z.array(modelProviderAccountListItemSchema),
 });
 export type ModelProviderAccountsResponse = z.infer<typeof modelProviderAccountsResponseSchema>;
 
+export const modelProviderAccountListItemResponseSchema = z.strictObject({
+  account: modelProviderAccountListItemSchema,
+});
+export type ModelProviderAccountListItemResponse = z.infer<
+  typeof modelProviderAccountListItemResponseSchema
+>;
+
+/** A user's own default account for a provider: always one of that user's accounts. */
 export const modelProviderAccountDefaultSchema = z.strictObject({
   provider: subscriptionProviderIdSchema,
   providerAccountId: modelProviderAccountIdSchema,
+  /** Whether bot and other unattended sessions also use the account. */
   unattendedMode: providerAuthModeSchema,
-  createdBy: z.string().min(1).nullable(),
-  updatedBy: z.string().min(1).nullable(),
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),
 });
@@ -154,6 +179,7 @@ export const modelProviderAccountDefaultRequestSchema = z.strictObject({
   unattendedMode: providerAuthModeSchema,
 });
 
+/** The caller's own defaults, at most one per provider. */
 export const modelProviderAccountDefaultsResponseSchema = z.strictObject({
   defaults: z.array(modelProviderAccountDefaultSchema).max(SUBSCRIPTION_PROVIDER_IDS.length),
 });

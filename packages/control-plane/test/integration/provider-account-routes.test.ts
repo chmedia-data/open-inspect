@@ -1,17 +1,73 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanD1Tables } from "./cleanup";
-import { initNamedSession, seedSandboxAuth, serviceFetch } from "./helpers";
+import {
+  initNamedSession,
+  seedSandboxAuth,
+  serviceFetch,
+  serviceRequestHeaders,
+  TEST_BROWSER_USER_ID,
+} from "./helpers";
 import { ProviderCredentialStore } from "../../src/db/provider-account-credentials";
 import { GlobalSecretsStore } from "../../src/db/global-secrets";
 
 const OPENAI_ACCOUNT_ID = "11111111111111111111111111111111";
+const MEMBER_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const MEMBER_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 async function managementFetch(path: string, init?: { method?: string; body?: unknown }) {
   return serviceFetch(`https://test.local${path}`, {
     method: init?.method,
     body: init?.body === undefined ? undefined : JSON.stringify(init.body),
   });
+}
+
+/** Call a route as a distinct workspace member. */
+async function memberFetch(
+  userId: string,
+  path: string,
+  init?: { method?: string; body?: unknown }
+) {
+  return serviceFetch(`https://test.local${path}`, {
+    method: init?.method,
+    body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+    as: { userId, role: "member" },
+  });
+}
+
+/** Seed an account owned by the default browser user, or by a member signed in as `ownerUserId`. */
+async function seedOwnedAccount(options: {
+  id: string;
+  provider?: "openai" | "xai";
+  status?: "active" | "disabled";
+  archivedAt?: number | null;
+  ownerUserId?: string;
+}): Promise<void> {
+  const owner = options.ownerUserId ?? TEST_BROWSER_USER_ID;
+  // Signing a request seeds the owner's user row.
+  await serviceRequestHeaders(
+    "https://test.local/model-provider-accounts",
+    owner === TEST_BROWSER_USER_ID ? undefined : { as: { userId: owner, role: "member" } }
+  );
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO model_provider_accounts
+      (id, provider, display_name, status, owner_user_id, created_by, created_at, updated_at,
+       archived_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      options.id,
+      options.provider ?? "openai",
+      `${options.provider ?? "openai"} account`,
+      options.status ?? "active",
+      owner,
+      owner,
+      now,
+      now,
+      options.archivedAt ?? null
+    )
+    .run();
 }
 
 function expectPrivateNoStore(response: Response): void {
@@ -157,14 +213,7 @@ describe("provider account management routes", () => {
   });
 
   it("creates, updates, lists, and deletes provider defaults", async () => {
-    const now = Date.now();
-    await env.DB.prepare(
-      `INSERT INTO model_provider_accounts
-        (id, provider, display_name, status, created_at, updated_at)
-        VALUES (?, 'openai', 'Default OpenAI', 'active', ?, ?)`
-    )
-      .bind(OPENAI_ACCOUNT_ID, now, now)
-      .run();
+    await seedOwnedAccount({ id: OPENAI_ACCOUNT_ID });
 
     const put = await managementFetch("/model-provider-account-defaults/openai", {
       method: "PUT",
@@ -187,17 +236,10 @@ describe("provider account management routes", () => {
   });
 
   it("returns a retryable gateway error for an unexpected default write failure", async () => {
-    const now = Date.now();
-    await env.DB.prepare(
-      `INSERT INTO model_provider_accounts
-        (id, provider, display_name, status, created_at, updated_at)
-        VALUES (?, 'openai', 'Default OpenAI', 'active', ?, ?)`
-    )
-      .bind(OPENAI_ACCOUNT_ID, now, now)
-      .run();
+    await seedOwnedAccount({ id: OPENAI_ACCOUNT_ID });
     await env.DB.prepare(
       `CREATE TRIGGER reject_provider_default_write
-       BEFORE INSERT ON model_provider_account_defaults
+       BEFORE INSERT ON user_model_provider_defaults
        BEGIN
          SELECT RAISE(FAIL, 'simulated storage failure');
        END`
@@ -259,14 +301,7 @@ describe("provider account management routes", () => {
     ["provider mismatch", OPENAI_ACCOUNT_ID, 400],
   ] as const)("rejects a %s default account with %i", async (kind, accountId, status) => {
     if (kind === "provider mismatch") {
-      const now = Date.now();
-      await env.DB.prepare(
-        `INSERT INTO model_provider_accounts
-          (id, provider, display_name, status, created_at, updated_at)
-          VALUES (?, 'xai', 'xAI account', 'active', ?, ?)`
-      )
-        .bind(accountId, now, now)
-        .run();
+      await seedOwnedAccount({ id: accountId, provider: "xai" });
     }
 
     const response = await managementFetch("/model-provider-account-defaults/openai", {
@@ -282,14 +317,7 @@ describe("provider account management routes", () => {
     ["inactive", "disabled", null],
     ["archived", "active", 1],
   ] as const)("rejects an %s default account with 409", async (_kind, status, archivedAt) => {
-    const now = Date.now();
-    await env.DB.prepare(
-      `INSERT INTO model_provider_accounts
-        (id, provider, display_name, status, created_at, updated_at, archived_at)
-        VALUES (?, 'openai', 'OpenAI account', ?, ?, ?, ?)`
-    )
-      .bind(OPENAI_ACCOUNT_ID, status, now, now, archivedAt)
-      .run();
+    await seedOwnedAccount({ id: OPENAI_ACCOUNT_ID, status, archivedAt });
 
     const response = await managementFetch("/model-provider-account-defaults/openai", {
       method: "PUT",
@@ -298,6 +326,57 @@ describe("provider account management routes", () => {
 
     expect(response.status).toBe(409);
     expectPrivateNoStore(response);
+  });
+
+  it("keeps a member's account out of other members' reach", async () => {
+    const theirs = "33333333333333333333333333333333";
+    await seedOwnedAccount({ id: theirs, ownerUserId: MEMBER_B });
+
+    const list = await memberFetch(MEMBER_A, "/model-provider-accounts");
+    expect(list.status).toBe(200);
+    await expect(list.json()).resolves.toEqual({ accounts: [] });
+    expect((await memberFetch(MEMBER_A, `/model-provider-accounts/${theirs}`)).status).toBe(404);
+    expect(
+      (
+        await memberFetch(MEMBER_A, `/model-provider-accounts/${theirs}/disable`, {
+          method: "POST",
+        })
+      ).status
+    ).toBe(404);
+    const borrowedDefault = await memberFetch(MEMBER_A, "/model-provider-account-defaults/openai", {
+      method: "PUT",
+      body: { providerAccountId: theirs, unattendedMode: "provider_account" },
+    });
+    expect(borrowedDefault.status).toBe(404);
+
+    const own = await memberFetch(MEMBER_B, "/model-provider-accounts");
+    await expect(own.json()).resolves.toMatchObject({
+      accounts: [{ id: theirs, ownerUserId: MEMBER_B, usable: true, manageable: true }],
+    });
+  });
+
+  it("shows administrators every account as not usable and lets them stop it", async () => {
+    const theirs = "33333333333333333333333333333333";
+    await seedOwnedAccount({ id: theirs, ownerUserId: MEMBER_B });
+
+    const list = await managementFetch("/model-provider-accounts");
+    await expect(list.json()).resolves.toMatchObject({
+      accounts: [{ id: theirs, ownerUserId: MEMBER_B, usable: false, manageable: true }],
+    });
+
+    const renamed = await managementFetch(`/model-provider-accounts/${theirs}`, {
+      method: "PATCH",
+      body: { displayName: "Mine now" },
+    });
+    expect(renamed.status).toBe(403);
+
+    const disabled = await managementFetch(`/model-provider-accounts/${theirs}/disable`, {
+      method: "POST",
+    });
+    expect(disabled.status).toBe(200);
+    await expect(disabled.json()).resolves.toMatchObject({
+      account: { id: theirs, status: "disabled", ownerUserId: MEMBER_B },
+    });
   });
 
   it("inventories legacy keys in every scope without exposing ciphertext", async () => {

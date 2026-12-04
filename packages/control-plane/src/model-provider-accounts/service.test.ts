@@ -81,6 +81,7 @@ function providerAccount(overrides: Partial<ModelProviderAccount> = {}): ModelPr
     displayName: "Team ChatGPT",
     externalAccountId: "acct-1",
     status: "active",
+    ownerUserId: "user-1",
     createdBy: "user-1",
     updatedBy: "user-1",
     lastVerifiedAt: 1,
@@ -128,6 +129,7 @@ function stores(account: ModelProviderAccount | null = providerAccount()): {
         displayName: input.displayName,
         externalAccountId: input.externalAccountId,
         status: "active" as const,
+        ownerUserId: input.ownerUserId,
         createdBy: input.actorId,
         updatedBy: input.actorId,
         lastVerifiedAt: input.now,
@@ -513,27 +515,60 @@ describe("ModelProviderAccountService", () => {
     expect(store.credentials.readCredentialState).not.toHaveBeenCalled();
   });
 
-  it("maps only the default-account constraint for status and archive writes", async () => {
+  it("refuses to re-enable an ownerless legacy account", async () => {
+    const store = stores(providerAccount({ ownerUserId: null, status: "disabled" }));
+    const service = createService(store, new ModelProviderAccountAdapterRegistry([adapter()]), {
+      generateId: () => ACCOUNT_ID,
+      now: () => 1_000,
+    });
+
+    await expect(service.setStatus(ACCOUNT_ID, "active", "admin-1")).rejects.toMatchObject({
+      status: 409,
+      message: "Provider account has no owner",
+    });
+    expect(store.accounts.setStatus).not.toHaveBeenCalled();
+  });
+
+  it("creates a new account owned by the connecting user", async () => {
     const store = stores();
     const service = createService(store, new ModelProviderAccountAdapterRegistry([adapter()]), {
       generateId: () => ACCOUNT_ID,
       now: () => 1_000,
     });
-    vi.mocked(store.accounts.setStatus).mockRejectedValueOnce(
-      new Error("provider default account must remain active")
-    );
-    vi.mocked(store.accounts.archive).mockRejectedValueOnce(
-      new Error("provider default account must remain active")
+
+    await service.create(
+      { provider: "openai", displayName: "Mine", refreshToken: "secret", accountId: "acct-1" },
+      "user-7"
     );
 
-    await expect(service.setStatus(ACCOUNT_ID, "disabled", "user-1")).rejects.toMatchObject({
-      status: 409,
-      message: "A default account must remain active",
+    expect(store.atomicWriter.createAccountWithCredential).toHaveBeenCalledWith(
+      expect.objectContaining({ ownerUserId: "user-7", actorId: "user-7" })
+    );
+  });
+
+  it("never converges a connection onto another member's account", async () => {
+    const theirs = providerAccount({
+      id: "22222222222222222222222222222222",
+      ownerUserId: "user-2",
     });
-    await expect(service.archive(ACCOUNT_ID, "user-1")).rejects.toMatchObject({
-      status: 409,
-      message: "A default account cannot be archived",
+    const store = stores(theirs);
+    vi.mocked(store.accounts.findByExternalIdentity).mockResolvedValue(theirs);
+    const service = createService(store, new ModelProviderAccountAdapterRegistry([adapter()]), {
+      generateId: () => ACCOUNT_ID,
+      now: () => 1_000,
     });
+
+    await expect(
+      service.create(
+        { provider: "openai", displayName: "Mine", refreshToken: "secret", accountId: "acct-1" },
+        "user-1"
+      )
+    ).rejects.toMatchObject({
+      status: 409,
+      message: "This provider account is already connected by another member",
+    });
+    expect(store.atomicWriter.reconnectCredentialAndAccount).not.toHaveBeenCalled();
+    expect(store.atomicWriter.createAccountWithCredential).not.toHaveBeenCalled();
   });
 
   it("preserves unexpected status and archive storage failures", async () => {

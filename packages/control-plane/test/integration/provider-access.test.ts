@@ -7,7 +7,7 @@ import { ModelProviderAccountStore } from "../../src/db/model-provider-accounts"
 import { ProviderCredentialStore } from "../../src/db/provider-account-credentials";
 import { D1ModelProviderAccountAtomicWriter } from "../../src/db/model-provider-account-atomic-writer";
 import { cleanD1Tables } from "./cleanup";
-import { initNamedSession, seedSandboxAuth } from "./helpers";
+import { initNamedSession, seedProviderAccountOwner, seedSandboxAuth } from "./helpers";
 
 const ACCOUNT = "c".repeat(32);
 const ID_TOKEN = "eyJhbGciOiJub25lIn0.eyJjaGF0Z3B0X2FjY291bnRfaWQiOiJhY2N0LWludGVncmF0aW9uIn0.";
@@ -20,6 +20,7 @@ async function fixture() {
     provider: "openai",
     displayName: "Connected",
     externalAccountId: "acct-integration",
+    ownerUserId: await seedProviderAccountOwner(),
     status: "active",
     now,
   });
