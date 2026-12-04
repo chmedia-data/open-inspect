@@ -1,6 +1,13 @@
 import type * as Crypto from "../auth/crypto";
 import type { AuthorizationService } from "../authorization/service";
 import { evaluateSessionAdmission } from "../authorization/session-admission";
+import {
+  SESSION_OWNER_ONLY_REASON,
+  isSessionInteractor,
+  isTeamAutomationSession,
+} from "@open-inspect/shared";
+import type { TeamRole } from "@open-inspect/shared/types/teams";
+import { TeamMembershipStore } from "../db/team-memberships";
 import type {
   AutomationRow,
   AutomationRunRow,
@@ -266,6 +273,10 @@ export class SessionContinuityService {
 
     const fields = { automation_id: run.automation_id, session_id: sessionId, ...policy.logFields };
     const actor = await this.admittedActor(sessionId, policy, fields);
+    if (actor === SESSION_OWNER_ONLY_REASON) {
+      await policy.releaseDelivery?.();
+      return this.notOwner(run, policy, fields);
+    }
     if (!actor) {
       await policy.releaseDelivery?.();
       return this.blocked(policy, fields);
@@ -338,6 +349,12 @@ export class SessionContinuityService {
     if (!actor) {
       await policy.releaseDelivery?.();
       return this.blocked(policy, fields);
+    }
+    // The run's session will be its executor's; check now that the actor may steer it, so a
+    // reply from anyone else is evaluated as a new trigger rather than held and then dropped.
+    if (!(await this.maySteerRunOf(actor, automation))) {
+      await policy.releaseDelivery?.();
+      return this.notOwner(run, policy, fields);
     }
 
     const { body, ctx } = await policy.buildPrompt(run, actor, automation);
@@ -426,14 +443,23 @@ export class SessionContinuityService {
     }
   }
 
+  /**
+   * The actor when they may steer the session; `not_session_owner` when they may read it but only
+   * its owner may steer it; null when they have no access or could not be resolved.
+   */
   private async admittedActor(
     sessionId: string,
     policy: ContinuationPolicy,
     fields: Record<string, unknown>
-  ): Promise<SteeringActor | null> {
+  ): Promise<SteeringActor | typeof SESSION_OWNER_ONLY_REASON | null> {
     try {
       const actor = await policy.resolveActor();
-      return actor && (await this.mayCollaborate(actor, sessionId)) ? actor : null;
+      if (!actor) return null;
+      const admission = await this.collaborateAdmission(actor, sessionId);
+      if (admission.kind === "allowed") return actor;
+      return admission.kind === "action_denied" && admission.reason === SESSION_OWNER_ONLY_REASON
+        ? SESSION_OWNER_ONLY_REASON
+        : null;
     } catch (error) {
       this.logAuthorizationFailure(policy, fields, error);
       return null;
@@ -441,14 +467,46 @@ export class SessionContinuityService {
   }
 
   private async mayCollaborate(actor: SteeringActor, sessionId: string): Promise<boolean> {
-    const admission = await evaluateSessionAdmission(
-      actor.context,
-      this.deps.env,
-      sessionId,
-      "collaborate",
-      null
-    );
-    return admission.kind === "allowed";
+    return (await this.collaborateAdmission(actor, sessionId)).kind === "allowed";
+  }
+
+  private collaborateAdmission(actor: SteeringActor, sessionId: string) {
+    return evaluateSessionAdmission(actor.context, this.deps.env, sessionId, "collaborate", null);
+  }
+
+  /** Whether the actor may steer a run of the automation, before its session exists. */
+  private async maySteerRunOf(actor: SteeringActor, automation: AutomationRow): Promise<boolean> {
+    const row = {
+      ownerUserId: automation.user_id,
+      ownerTeamId: automation.owner_team_id,
+      automationId: automation.id,
+    };
+    const memberships =
+      isTeamAutomationSession(row) && actor.userId !== automation.user_id
+        ? await new TeamMembershipStore(this.deps.db).listForUser(actor.userId)
+        : new Map<string, TeamRole>();
+    return isSessionInteractor(actor.userId, row, memberships);
+  }
+
+  /**
+   * Someone who may read the run's session but not steer it: only its owner may. The follow-up is
+   * refused, so it is evaluated as a new trigger, which runs as the automation's executor.
+   */
+  private notOwner(
+    run: ContinuableRunRow,
+    policy: ContinuationPolicy,
+    fields: Record<string, unknown>
+  ): ContinuationOutcome {
+    this.deps.log.info("Refused a follow-up from someone other than the session's owner", {
+      event: `scheduler.${policy.source}_steer_not_owner`,
+      ...fields,
+    });
+    return {
+      kind: "refused",
+      invocationId: run.invocation_id,
+      status: 403,
+      code: SESSION_OWNER_ONLY_REASON,
+    };
   }
 
   private blocked(

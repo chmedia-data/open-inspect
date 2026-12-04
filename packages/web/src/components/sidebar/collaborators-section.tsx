@@ -79,6 +79,10 @@ export function CollaboratorsSection({
   return (
     <CollapsibleSection title="Collaborators">
       <div className="space-y-3">
+        <p className="text-xs text-muted-foreground">
+          Collaborators can read this private session. Only its owner can prompt it, open its
+          sandbox, or stop it.
+        </p>
         {collaborators.length === 0 && (
           <p className="text-xs text-muted-foreground">No collaborators.</p>
         )}

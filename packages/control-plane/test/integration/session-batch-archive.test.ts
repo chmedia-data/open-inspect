@@ -67,10 +67,12 @@ describe("session batch archive", () => {
   });
 
   it("uses the canonical archive operation, reports mixed outcomes, and supports targeted retries", async () => {
-    const ready = await initSession({ userId: "other-owner" });
-    const cancelled = await initSession();
-    const queued = await initSession();
-    for (const session of [ready, cancelled, queued])
+    const ready = await initSession({ userId: USER_ID });
+    const cancelled = await initSession({ userId: USER_ID });
+    const queued = await initSession({ userId: USER_ID });
+    // Archiving is the owner's alone: an administrator's bulk selection skips someone else's session.
+    const othersSession = await initSession({ userId: "other-owner" });
+    for (const session of [ready, cancelled, queued, othersSession])
       await waitForSandboxStatus(session.stub, "failed");
     await queryDO(cancelled.stub, "UPDATE session SET status = 'cancelled'");
     const [participant] = await queryDO<{ id: string }>(
@@ -85,7 +87,13 @@ describe("session batch archive", () => {
       status: "pending",
       createdAt: Date.now(),
     });
-    const ids = [ready.sessionName, "missing", cancelled.sessionName, queued.sessionName];
+    const ids = [
+      ready.sessionName,
+      "missing",
+      cancelled.sessionName,
+      queued.sessionName,
+      othersSession.sessionName,
+    ];
     const response = await post(ids);
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
@@ -95,8 +103,14 @@ describe("session batch archive", () => {
         { sessionId: cancelled.sessionName, outcome: "skipped_cancelled" },
         { sessionId: queued.sessionName, outcome: "skipped_queued_work" },
       ],
-      skipped: [{ sessionId: "missing", reason: "not_found" }],
+      skipped: [
+        { sessionId: "missing", reason: "not_found" },
+        { sessionId: othersSession.sessionName, reason: "missing_permission" },
+      ],
     });
+    expect(
+      await queryDO<{ status: string }>(othersSession.stub, "SELECT status FROM session")
+    ).not.toEqual([{ status: "archived" }]);
     expect(await (await post([ready.sessionName])).json()).toEqual({
       results: [{ sessionId: ready.sessionName, outcome: "already_archived" }],
       skipped: [],
@@ -106,7 +120,7 @@ describe("session batch archive", () => {
   it.each(["active", "completed"])(
     "repairs a stale %s projection without rewriting activity",
     async (status) => {
-      const { stub, sessionName } = await initSession();
+      const { stub, sessionName } = await initSession({ userId: USER_ID });
       await waitForSandboxStatus(stub, "failed");
       expect(
         (await stub.fetch("http://internal/internal/archive", { method: "POST" })).status
@@ -142,7 +156,12 @@ describe("session batch archive", () => {
     });
   });
 
-  it("keeps ordinary single-session archiving available to non-participant members", async () => {
+  it("refuses single-session archiving to a member who does not own the session and lets its owner archive", async () => {
+    await env.DB.prepare(
+      "INSERT INTO users (id, display_name, created_at, updated_at) VALUES (?, ?, 1, 1)"
+    )
+      .bind("other-owner", "Other Owner")
+      .run();
     const { stub, sessionName } = await initSession({ userId: "other-owner" });
     await waitForSandboxStatus(stub, "failed");
     const participants = await queryDO<{ user_id: string }>(
@@ -150,11 +169,28 @@ describe("session batch archive", () => {
       "SELECT user_id FROM participants"
     );
     expect(participants.map((p) => p.user_id)).not.toContain(USER_ID);
-    const response = await serviceFetch(`https://cp.test/sessions/${sessionName}/archive`, {
+    const archiveUrl = `https://cp.test/sessions/${sessionName}/archive`;
+    const refused = await serviceFetch(archiveUrl, {
       method: "POST",
       body: "{}",
       initialUserRole: "member",
     });
-    expect(response.status).toBe(200);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({
+      error: "Only Other Owner can steer this session. Start your own.",
+      code: "session_action_denied",
+      reason_code: "not_session_owner",
+    });
+    expect(await queryDO<{ status: string }>(stub, "SELECT status FROM session")).not.toEqual([
+      { status: "archived" },
+    ]);
+    const owned = await initSession({ userId: USER_ID });
+    await waitForSandboxStatus(owned.stub, "failed");
+    const allowed = await serviceFetch(`https://cp.test/sessions/${owned.sessionName}/archive`, {
+      method: "POST",
+      body: "{}",
+      initialUserRole: "member",
+    });
+    expect(allowed.status).toBe(200);
   });
 });

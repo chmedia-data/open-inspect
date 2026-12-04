@@ -314,7 +314,7 @@ describe("RBAC routes", () => {
     }
   });
 
-  it("allows Members to discover and delete sessions workspace-wide", async () => {
+  it("allows Members to discover and delete sessions workspace-wide, but not steer others'", async () => {
     await serviceFetch("https://cp.test/me/authorization", { initialUserRole: "member" });
     const member = await env.DB.prepare(
       "SELECT id FROM users WHERE email = 'browser@test.local'"
@@ -350,8 +350,11 @@ describe("RBAC routes", () => {
     });
 
     expect(listed.status).toBe(200);
-    expect(lifecycle.status).not.toBe(403);
-    expect(sandboxAccess.status).not.toBe(403);
+    // Only a session's owner may interact with it; the permission alone is not enough.
+    for (const refused of [lifecycle, sandboxAccess]) {
+      expect(refused.status).toBe(403);
+      await expect(refused.json()).resolves.toMatchObject({ reason_code: "not_session_owner" });
+    }
     await expect(listed.json()).resolves.toMatchObject({
       sessions: [{ id: "unjoined-session" }, { id: "other-session" }, { id: "member-session" }],
     });

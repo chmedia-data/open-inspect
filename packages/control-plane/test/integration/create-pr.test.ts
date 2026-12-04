@@ -16,6 +16,7 @@ import {
   queryDO,
   seedMessage,
   serviceFetch,
+  TEST_BROWSER_USER_ID,
   waitForSandboxStatus,
 } from "./helpers";
 
@@ -842,7 +843,12 @@ describe("POST /internal/create-pr", () => {
 
     it("rejects an omitted target on a multi-repo session through the proxy route", async () => {
       const sessionName = `pr-target-400-${Date.now()}`;
-      await initNamedSession(sessionName, multiRepoInit);
+      await initNamedSession(sessionName, {
+        ...multiRepoInit,
+        // The proxy route admits only the session owner, so the signed-in
+        // browser user owns it and the target check is what refuses.
+        canonicalUserId: TEST_BROWSER_USER_ID,
+      });
 
       const res = await serviceFetch(`https://test.local/sessions/${sessionName}/pr`, {
         method: "POST",
@@ -858,7 +864,12 @@ describe("POST /internal/create-pr", () => {
 
     it("rejects a non-member target with 403 through the proxy route", async () => {
       const sessionName = `pr-target-403-${Date.now()}`;
-      await initNamedSession(sessionName, multiRepoInit);
+      await initNamedSession(sessionName, {
+        ...multiRepoInit,
+        // The proxy route admits only the session owner, so the signed-in
+        // browser user owns it and the target check is what refuses.
+        canonicalUserId: TEST_BROWSER_USER_ID,
+      });
 
       const res = await serviceFetch(`https://test.local/sessions/${sessionName}/pr`, {
         method: "POST",

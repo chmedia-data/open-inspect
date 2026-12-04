@@ -35,6 +35,7 @@ export function ActionBar({
   onArchive,
   onUnarchive,
   capabilities,
+  interactionRestriction,
 }: ActionBarProps) {
   const { previewArtifact, previewUrl, prLinks, mediaCount } = resolveSessionActions(
     artifacts,
@@ -111,6 +112,19 @@ export function ActionBar({
             <ArchiveIcon className="w-4 h-4" />
             <span>{controls.isArchived ? "Unarchive" : "Archive"}</span>
           </Button>
+        )}
+        {!capabilities.lifecycle && interactionRestriction && (
+          // A disabled button takes no pointer events; its wrapper carries the reason.
+          <span
+            title={interactionRestriction}
+            aria-description={interactionRestriction}
+            className="hidden md:inline-flex"
+          >
+            <Button variant="outline" size="sm" disabled className="gap-1.5">
+              <ArchiveIcon className="w-4 h-4" />
+              <span>{controls.isArchived ? "Unarchive" : "Archive"}</span>
+            </Button>
+          </span>
         )}
 
         {mediaCount > 0 && (

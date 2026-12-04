@@ -497,16 +497,25 @@ describe("POST /sessions/:parentId/children — spawn child", () => {
       { admitted_canonical_user_id: alice, mcp_eligible: 1 },
     ]);
 
-    // A collaborator spawning during Alice's turn chooses the prompt, so it must not run
-    // with her personal MCP grants.
-    const fromCollaborator = await serviceFetch(url, {
+    // Someone else who may read Alice's session cannot spawn from it during her turn, so a
+    // prompt they chose can never run with her personal MCP grants.
+    const children = () =>
+      env.DB.prepare("SELECT COUNT(*) AS count FROM sessions WHERE parent_session_id = ?")
+        .bind(parentName)
+        .first<{ count: number }>();
+    expect(await children()).toEqual({ count: 1 });
+    const fromReader = await serviceFetch(url, {
       method: "POST",
       body,
       as: { userId: bob, role: "member" },
     });
-    expect(await childAuthority(fromCollaborator)).toEqual([
-      { admitted_canonical_user_id: alice, mcp_eligible: 0 },
-    ]);
+    expect(fromReader.status).toBe(403);
+    expect(await fromReader.json()).toEqual({
+      error: "Only the person who started this session can steer it. Start your own.",
+      code: "session_action_denied",
+      reason_code: "not_session_owner",
+    });
+    expect(await children()).toEqual({ count: 1 });
 
     // Shared sessions delegate per turn: Bob's earlier prompt here does not stop
     // Alice's own turn from passing her delegation to a child it spawns.

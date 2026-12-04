@@ -10,7 +10,10 @@ import {
   checkEnvironmentAccess,
   checkSessionAccess,
   environmentCapabilities,
+  isSessionInteractor,
   sessionCapabilities,
+  sessionOwnerOnlyMessage,
+  sessionOwnerOnlyRefusal,
   type AccessDenialReason,
   type SessionAccessRow,
   type SessionViewer,
@@ -33,6 +36,7 @@ const row: SessionAccessRow = {
   ownerTeamId: "team_one",
   visibility: "team",
   collaboratorIds: ["user_collaborator"],
+  automationId: null,
 };
 
 function viewer(
@@ -90,15 +94,15 @@ describe("checkSessionAccess", () => {
             const has = (permission: PermissionId) => actor.permissions.includes(permission);
             const read = !suspended && visible && has("sessions.read");
             const privileged = isOwner || teamRole === "lead" || isAdmin;
-            const privateActor = visibility !== "private" || isOwner || isCollaborator;
             const canAct = read && teamRole !== undefined;
             const canManageCollaborators = canAct && (isOwner || roleKey === "owner");
             const permits = {
               read,
-              collaborate: canAct && has("sessions.collaborate") && privateActor,
-              lifecycle: canAct && has("sessions.lifecycle"),
+              // Interaction is the owner's alone; collaborators, leads and admins only read.
+              collaborate: canAct && has("sessions.collaborate") && isOwner,
+              lifecycle: canAct && has("sessions.lifecycle") && isOwner,
               delete: canAct && has("sessions.delete") && privileged,
-              sandbox: canAct && has("sessions.sandbox_access") && privateActor,
+              sandbox: canAct && has("sessions.sandbox_access") && isOwner,
               manageCollaborators: canManageCollaborators,
               changeVisibility:
                 visibility === "private" ? canManageCollaborators : canAct && privileged,
@@ -131,13 +135,19 @@ describe("checkSessionAccess", () => {
               if (read) {
                 if (teamRole === undefined) {
                   reason = "not_member";
-                } else if (action === "collaborate" || action === "sandbox") {
-                  const grant =
-                    action === "collaborate" ? "sessions.collaborate" : "sessions.sandbox_access";
-                  reason = has(grant) ? "not_collaborator" : "missing_permission";
-                } else if (action === "lifecycle" || action === "delete") {
-                  const grant = action === "delete" ? "sessions.delete" : "sessions.lifecycle";
-                  reason = has(grant) ? "not_owner_or_lead" : "missing_permission";
+                } else if (
+                  action === "collaborate" ||
+                  action === "sandbox" ||
+                  action === "lifecycle"
+                ) {
+                  const grant = {
+                    collaborate: "sessions.collaborate",
+                    sandbox: "sessions.sandbox_access",
+                    lifecycle: "sessions.lifecycle",
+                  }[action] satisfies PermissionId;
+                  reason = has(grant) ? "not_session_owner" : "missing_permission";
+                } else if (action === "delete") {
+                  reason = has("sessions.delete") ? "not_owner_or_lead" : "missing_permission";
                 } else {
                   reason = "not_owner_or_lead";
                 }
@@ -188,13 +198,12 @@ describe("checkSessionAccess", () => {
       allowed: true,
       audit: "session.private_break_glass",
     });
-    for (const action of ["collaborate", "sandbox"] as const) {
+    for (const action of ["collaborate", "sandbox", "lifecycle"] as const) {
       expect(checkSessionAccess(breakGlass, privateRow, action)).toEqual({
         allowed: false,
-        reason: "not_collaborator",
+        reason: "not_session_owner",
       });
     }
-    expect(checkSessionAccess(breakGlass, privateRow, "lifecycle")).toEqual({ allowed: true });
     expect(checkSessionAccess(breakGlass, privateRow, "changeVisibility")).toEqual({
       allowed: true,
     });
@@ -236,14 +245,18 @@ describe("checkSessionAccess", () => {
     }
   });
 
-  it("honors a team-owned collaborator grant only while the collaborator is a team member", () => {
+  it("honors a team-owned collaborator's read grant only while the collaborator is a team member", () => {
     const privateRow = { ...row, visibility: "private" } satisfies SessionAccessRow;
     const member = {
       ...viewer("collaborator", "member"),
       memberships: new Map<string, TeamRole>([["team_one", "member"]]),
     };
     expect(checkSessionAccess(member, privateRow, "read")).toEqual({ allowed: true });
-    expect(checkSessionAccess(member, privateRow, "collaborate")).toEqual({ allowed: true });
+    // A collaborator reads a private session; interaction stays the owner's.
+    expect(checkSessionAccess(member, privateRow, "collaborate")).toEqual({
+      allowed: false,
+      reason: "not_session_owner",
+    });
     const removed = viewer("collaborator", "member");
     for (const action of SESSION_ACTIONS) {
       expect(checkSessionAccess(removed, privateRow, action)).toEqual({
@@ -272,14 +285,48 @@ describe("checkSessionAccess", () => {
           }
         }
       }
-      expect(checkSessionAccess(viewer("collaborator", "member"), target, "collaborate")).toEqual({
+      expect(checkSessionAccess(viewer("owner", "member"), target, "collaborate")).toEqual({
         allowed: true,
       });
-      expect(checkSessionAccess(viewer("non-member", "owner"), target, "lifecycle")).toEqual({
-        allowed: true,
-      });
+      for (const relation of ["collaborator", "non-member"] as const) {
+        expect(checkSessionAccess(viewer(relation, "owner"), target, "lifecycle")).toEqual({
+          allowed: false,
+          reason: "not_session_owner",
+        });
+      }
     }
   );
+
+  describe("on a team-owned automation's run", () => {
+    const run = {
+      ...row,
+      ownerUserId: "user_executor",
+      automationId: "automation_one",
+    } satisfies SessionAccessRow;
+
+    it("lets every member of the owning team interact, and only them", () => {
+      for (const relation of ["team member", "team lead"] as const) {
+        for (const action of ["collaborate", "sandbox", "lifecycle"] as const) {
+          expect(checkSessionAccess(viewer(relation, "member"), run, action)).toEqual({
+            allowed: true,
+          });
+        }
+      }
+      const outsider = viewer("other-team member", "administrator");
+      expect(checkSessionAccess(outsider, run, "read")).toEqual({ allowed: true });
+      expect(checkSessionAccess(outsider, run, "collaborate")).toEqual({
+        allowed: false,
+        reason: "not_member",
+      });
+    });
+
+    it("keeps an unowned team session's interaction with its owner", () => {
+      const teamSession = { ...run, automationId: null } satisfies SessionAccessRow;
+      expect(
+        checkSessionAccess(viewer("team member", "member"), teamSession, "collaborate")
+      ).toEqual({ allowed: false, reason: "not_session_owner" });
+    });
+  });
 
   it("denies every action to a suspended owner before checking visibility or grants", () => {
     const actor = viewer("owner", "owner", true);
@@ -574,4 +621,81 @@ describe("checkEnvironmentAccess", () => {
       }
     }
   );
+});
+
+describe("break-glass on a private team automation run", () => {
+  it("reads but never interacts, even as a member of the owning team", () => {
+    const row: SessionAccessRow = {
+      id: "run",
+      ownerUserId: "executor",
+      ownerTeamId: "team-a",
+      visibility: "private",
+      collaboratorIds: [],
+      automationId: "automation-1",
+    };
+    const wsOwner: SessionViewer = {
+      kind: "user",
+      userId: "ws-owner",
+      roleKey: "owner",
+      permissions: permissionsForBuiltInRole("owner"),
+      suspended: false,
+      memberships: new Map([["team-a", "member"]]),
+    };
+    expect(checkSessionAccess(wsOwner, row, "read")).toEqual({
+      allowed: true,
+      audit: "session.private_break_glass",
+    });
+    for (const action of ["collaborate", "lifecycle", "sandbox"] as const) {
+      expect(checkSessionAccess(wsOwner, row, action)).toEqual({
+        allowed: false,
+        reason: "not_session_owner",
+      });
+    }
+    // A collaborator on the team steers it: their read is a grant, not break-glass.
+    expect(
+      checkSessionAccess(wsOwner, { ...row, collaboratorIds: ["ws-owner"] }, "collaborate")
+    ).toEqual({ allowed: true });
+  });
+});
+
+describe("owner-only interaction helpers", () => {
+  const owned = { ownerUserId: "ada", ownerTeamId: "team-a", automationId: null };
+  const teamRun = { ...owned, automationId: "automation-1" };
+  const member = new Map<string, TeamRole>([["team-a", "member"]]);
+
+  it("lets only the owner interact, or the owning team on a team automation's run", () => {
+    expect(isSessionInteractor("ada", owned, new Map())).toBe(true);
+    expect(isSessionInteractor("grace", owned, member)).toBe(false);
+    expect(isSessionInteractor("grace", teamRun, member)).toBe(true);
+    expect(isSessionInteractor("grace", teamRun, new Map([["team-b", "lead"]]))).toBe(false);
+    expect(isSessionInteractor(null, owned, member)).toBe(false);
+    expect(
+      isSessionInteractor("grace", { ...teamRun, ownerTeamId: null, ownerUserId: null }, member)
+    ).toBe(false);
+  });
+
+  it("names the owner when known and never a subscription", () => {
+    expect(sessionOwnerOnlyMessage({ ownerDisplayName: "Ada", teamAutomation: false })).toBe(
+      "Only Ada can steer this session. Start your own."
+    );
+    expect(sessionOwnerOnlyMessage({ ownerDisplayName: null, teamAutomation: false })).toBe(
+      "Only the person who started this session can steer it. Start your own."
+    );
+    expect(sessionOwnerOnlyMessage({ ownerDisplayName: "Ada", teamAutomation: true })).toBe(
+      "Only members of the team that owns this automation can steer this session. Start your own."
+    );
+  });
+
+  it("reads the owner-only refusal only from a 403 that carries its reason code", () => {
+    const body = {
+      error: "Only Ada can steer this session. Start your own.",
+      code: "session_action_denied",
+      reason_code: "not_session_owner",
+    };
+    expect(sessionOwnerOnlyRefusal(403, body)).toBe(body.error);
+    expect(sessionOwnerOnlyRefusal(404, body)).toBeNull();
+    expect(sessionOwnerOnlyRefusal(403, { ...body, reason_code: "not_member" })).toBeNull();
+    expect(sessionOwnerOnlyRefusal(403, { ...body, error: "" })).toBeNull();
+    expect(sessionOwnerOnlyRefusal(403, null)).toBeNull();
+  });
 });

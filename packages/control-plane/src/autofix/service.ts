@@ -98,6 +98,10 @@ interface GitHubAutofixProvider {
     },
     scope: CredentialScope
   ): Promise<boolean>;
+  createPullRequestComment(
+    config: { owner: string; name: string; pullRequestNumber: number; body: string },
+    scope: CredentialScope
+  ): Promise<void>;
 }
 
 interface SessionClient {
@@ -127,6 +131,16 @@ type EnqueueAutofixCommand = Extract<GitHubAutofixSessionCommand, { type: "enque
 interface EligibleFeedback {
   feedback: GitHubPullRequestFeedback;
   settings: ResolvedGitHubAutofixSettings;
+  /** Where to tell a reviewer their feedback was not acted on. */
+  pullRequest: { owner: string; name: string; number: number; scope: CredentialScope };
+}
+
+/**
+ * The reply to a person whose review feedback Autofix will not act on: only the session's owner
+ * (or, on a team-owned automation's run, its team) may steer it, and Autofix acts for its reviewer.
+ */
+export function autofixNotOwnerComment(login: string): string {
+  return `@${login} Open-Inspect did not act on this feedback. Only the person who started the session behind this pull request can steer it, so it runs their feedback only. Start your own session to make this change.`;
 }
 
 function isEnabledForRepo(enabledRepos: string[] | null, repoFullName: string): boolean {
@@ -235,7 +249,9 @@ export class AutofixService {
     if ("decision" in eligibility) return eligibility;
 
     const command = this.createSessionCommand(envelope, receipt, owner, eligibility);
-    return this.dispatchToSession(owner.sessionId, receipt.feedbackKey, command, now);
+    return this.dispatchToSession(owner.sessionId, receipt.feedbackKey, command, now, () =>
+      this.tellReviewerNotOwner(eligibility)
+    );
   }
 
   private completedReceiptResult(receipt: FeedbackReceipt): AutofixProcessResult | null {
@@ -356,7 +372,37 @@ export class AutofixService {
       return this.skip(receipt.feedbackKey, eligibilityReason, decidedAt);
     }
 
-    return { feedback, settings: resolved.autofix };
+    return {
+      feedback,
+      settings: resolved.autofix,
+      pullRequest: {
+        owner: pullRequest.repoOwner,
+        name: pullRequest.repoName,
+        number: owner.prNumber,
+        scope: credentialScope,
+      },
+    };
+  }
+
+  /**
+   * Best effort: the feedback is already skipped, and a failed comment must not retry the job. A
+   * bot's review is skipped silently, so an allowed review bot does not get a reply per review.
+   */
+  private async tellReviewerNotOwner({ feedback, pullRequest }: EligibleFeedback): Promise<void> {
+    if (feedback.author.type.toLowerCase() !== "user") return;
+    try {
+      await this.github.createPullRequestComment(
+        {
+          owner: pullRequest.owner,
+          name: pullRequest.name,
+          pullRequestNumber: pullRequest.number,
+          body: autofixNotOwnerComment(feedback.author.login),
+        },
+        pullRequest.scope
+      );
+    } catch {
+      // The skip stands; the reviewer just does not hear about it.
+    }
   }
 
   private createSessionCommand(
@@ -402,7 +448,8 @@ export class AutofixService {
     sessionId: string,
     feedbackKey: string,
     command: EnqueueAutofixCommand,
-    decidedAt: number
+    decidedAt: number,
+    onNotOwner: () => Promise<void>
   ): Promise<AutofixProcessResult> {
     await this.feedbackStore.markDispatchAttempted(feedbackKey, decidedAt);
     try {
@@ -434,7 +481,12 @@ export class AutofixService {
         };
       }
       if (parsed.data.kind === "rejected") {
-        return this.skip(feedbackKey, parsed.data.reason, decidedAt);
+        return this.skip(
+          feedbackKey,
+          parsed.data.reason,
+          decidedAt,
+          parsed.data.reason === "not_session_owner" ? onNotOwner : undefined
+        );
       }
       throw new Error(`Unexpected Session Autofix response: ${parsed.data.kind}`);
     } catch (error) {
@@ -521,12 +573,15 @@ export class AutofixService {
     throw new Error(`Unexpected Session Autofix lookup response: ${parsed.data.kind}`);
   }
 
+  /** `onSkipped` runs only for the delivery that made the skip, never for a redelivery. */
   private async skip(
     feedbackKey: string,
     reason: string,
-    decidedAt: number
+    decidedAt: number,
+    onSkipped?: () => Promise<void>
   ): Promise<AutofixProcessResult> {
     if (await this.feedbackStore.markSkipped(feedbackKey, reason, decidedAt)) {
+      await onSkipped?.();
       return { kind: "completed", decision: "skipped", reason };
     }
 

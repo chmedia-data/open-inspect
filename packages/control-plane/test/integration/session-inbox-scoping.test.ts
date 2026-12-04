@@ -187,7 +187,7 @@ describe("scoped inbox", () => {
     ]);
   });
 
-  it("returns persisted ownership and effective capabilities on snapshot and paged wire rows", async () => {
+  it("returns persisted ownership and effective capabilities on snapshot and paged wire rows, with a private collaborator read-only", async () => {
     const snapshot = (await (await serviceFetch("https://example.com/sessions/inbox")).json()) as {
       categories: { finished: unknown };
     };
@@ -220,11 +220,26 @@ describe("scoped inbox", () => {
           rootSession: expect.objectContaining({
             id: "collaborating",
             visibility: "private",
+            // A collaborator reads a private session but only its owner may interact with it.
+            capabilities: expect.objectContaining({
+              canRead: true,
+              canCollaborate: false,
+              canManageLifecycle: false,
+              canSandbox: false,
+              canManageCollaborators: false,
+            }),
+          }),
+          descendantSessions: [],
+        },
+        {
+          rootSession: expect.objectContaining({
+            id: "owned-private",
+            visibility: "private",
             capabilities: expect.objectContaining({
               canRead: true,
               canCollaborate: true,
+              canManageLifecycle: true,
               canSandbox: true,
-              canManageCollaborators: false,
             }),
           }),
           descendantSessions: [],

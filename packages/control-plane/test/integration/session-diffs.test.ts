@@ -10,6 +10,7 @@ import {
   seedSandboxAuth,
   serviceFetch,
   closeWebSocket,
+  TEST_BROWSER_USER_ID,
 } from "./helpers";
 
 async function reportReady(
@@ -328,7 +329,8 @@ describe("session diff routes", () => {
 
   it("sends retry as a small refresh command without capture state", async () => {
     const sessionName = `diff-retry-${Date.now()}`;
-    const { stub } = await initNamedSession(sessionName);
+    // Retrying a diff is the session owner's to do, so the browser caller owns the session.
+    const { stub } = await initNamedSession(sessionName, { userId: TEST_BROWSER_USER_ID });
     const auth = { authToken: "diff-retry-token", sandboxId: "sandbox-retry" };
     await seedSandboxAuth(stub, auth);
     const { ws } = await openSandboxWs(sessionName, auth);

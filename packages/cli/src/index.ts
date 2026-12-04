@@ -7,7 +7,7 @@
 
 import { readFileSync } from "node:fs";
 import { ControlPlaneClient, ControlPlaneError } from "@open-inspect/shared/control-plane-client";
-import { PROVIDER_ACCOUNT_OWNER_ONLY_CODE } from "@open-inspect/shared/types/provider-accounts";
+import { SESSION_OWNER_ONLY_REASON } from "@open-inspect/shared/types/session-access";
 import {
   TOKEN_REQUIREMENTS,
   type ControlPlaneOperation,
@@ -123,12 +123,12 @@ export function explainError(
       };
     }
     // A `permission_required` names its permission, and the client's hint repeats it. Other 403s
-    // do not say which grant was missing, so name what this command needs. A session on someone
-    // else's subscription account refuses whatever the token holds, and says so itself.
+    // do not say which grant was missing, so name what this command needs. Only a session's owner
+    // may steer it, whatever the token holds, and that refusal says so itself.
     if (
       error.status === 403 &&
       error.refusal?.code !== "permission_required" &&
-      error.refusal?.code !== PROVIDER_ACCOUNT_OWNER_ONLY_CODE &&
+      error.refusal?.reasonCode !== SESSION_OWNER_ONLY_REASON &&
       command &&
       command.name !== "help" &&
       command.name !== "version"

@@ -53,7 +53,8 @@ function sandboxChildAccess(
   return async (child: SessionEntry, action: SessionAction): Promise<boolean> => {
     if (ctx.principal?.kind !== "sandbox" || ctx.principal.sessionId !== parent.id) return false;
     if (child.ownerTeamId !== parent.ownerTeamId) return false;
-    // Non-read actions on team-owned children need the active prompt author's current membership.
+    // Non-read actions on team-owned children are checked as the active prompt author: current
+    // membership, and the child must be theirs or a run of the team's automation.
     if (
       (action === "read" || child.ownerTeamId === null) &&
       (child.visibility === "workspace" ||
@@ -108,6 +109,7 @@ function sandboxChildAccess(
         ownerTeamId: child.ownerTeamId,
         visibility: child.visibility,
         collaboratorIds,
+        automationId: child.automationId ?? null,
       },
       action
     ).allowed;

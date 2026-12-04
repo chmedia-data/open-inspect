@@ -302,7 +302,7 @@ describe("sig1 service-credential authentication", () => {
     expect(response.status).toBe(401);
   });
 
-  it("persists bot creator attribution and permits cross-actor collaboration", async () => {
+  it("persists bot creator attribution and refuses steering by another actor", async () => {
     await enrollSlackActor("slack:U0001");
     await enrollSlackActor("slack:U0002");
     const created = await signedFetch({
@@ -368,14 +368,30 @@ describe("sig1 service-credential authentication", () => {
       sessions: [expect.objectContaining({ title: "Slack-owned session" })],
     });
 
-    const collaborator = await signedFetch({
+    // Another actor may read the session but only its creator may steer it.
+    const otherActorPrompt = await signedFetch({
       service: "slack-bot",
       method: "POST",
       url: `https://test.local/sessions/${createdBody.sessionId}/prompt?channel=slack:C1`,
       actor: "slack:U0002",
       body: JSON.stringify({ content: "Cross-session prompt" }),
     });
-    expect(collaborator.status).toBe(200);
+    expect(otherActorPrompt.status).toBe(403);
+    await expect(otherActorPrompt.json()).resolves.toMatchObject({
+      // An enrolled Slack actor has no display name, so the message cannot name them.
+      error: "Only the person who started this session can steer it. Start your own.",
+      code: "session_action_denied",
+      reason_code: "not_session_owner",
+    });
+
+    const creatorPrompt = await signedFetch({
+      service: "slack-bot",
+      method: "POST",
+      url: `https://test.local/sessions/${createdBody.sessionId}/prompt?channel=slack:C1`,
+      actor: "slack:U0001",
+      body: JSON.stringify({ content: "Creator prompt" }),
+    });
+    expect(creatorPrompt.status).toBe(200);
 
     const deniedByServiceCeiling = await signedFetch({
       service: "slack-bot",

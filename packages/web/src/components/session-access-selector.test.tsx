@@ -57,7 +57,7 @@ describe("SessionAccessSelector", () => {
       const audience = within(dialog).getByRole("radiogroup", { name: "Session audience" });
       expect(within(audience).getByRole("radio", { name: label })).toBeChecked();
       expect(within(audience).getByRole("radio", { name: "Private" })).toHaveAccessibleDescription(
-        "Session owner and added collaborators; workspace owners have audited access"
+        "Session owner, and collaborators who can read it; workspace owners have audited access"
       );
       expect(
         within(audience).getByRole("radio", { name: "Engineering team" })

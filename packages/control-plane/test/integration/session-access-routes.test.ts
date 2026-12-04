@@ -124,13 +124,13 @@ describe("HTTP session access by enforcement mode", () => {
 
   afterEach(() => vi.restoreAllMocks());
 
-  async function session(visibility: "team" | "private" | "workspace") {
+  async function session(visibility: "team" | "private" | "workspace", owner = CREATOR) {
     const team = await new TeamStore(env.DB).create({
       slug: `access-${crypto.randomUUID()}`,
       name: "Access Team",
       joinPolicy: "invite_only",
     });
-    const { sessionName, stub } = await initSession({ userId: CREATOR });
+    const { sessionName, stub } = await initSession({ userId: owner });
     await waitForSandboxStatus(stub, "failed");
     await env.DB.prepare("UPDATE sessions SET owner_team_id = ?, visibility = ? WHERE id = ?")
       .bind(team.id, visibility, sessionName)
@@ -422,7 +422,8 @@ describe("HTTP session access by enforcement mode", () => {
 
   describe.each(["off", "shadow", "on"])("Slack write scope in %s mode", (mode) => {
     it("admits same-team and workspace/unbound writes", async () => {
-      const { sessionName, team } = await session("team");
+      // The Slack actor owns both sessions: only a session's owner may write to it.
+      const { sessionName, team } = await session("team", MEMBER);
       await new UserStore(env.DB).createIdentity({
         userId: MEMBER,
         provider: "slack",
@@ -430,7 +431,7 @@ describe("HTTP session access by enforcement mode", () => {
       });
       await new TeamMembershipStore(env.DB).add(team.id, MEMBER);
       await bindSlackChannel(team.id);
-      const workspace = await initSession({ userId: CREATOR });
+      const workspace = await initSession({ userId: MEMBER });
       await waitForSandboxStatus(workspace.stub, "failed");
       for (const [id, channel] of [
         [sessionName, "C1"],
@@ -447,7 +448,7 @@ describe("HTTP session access by enforcement mode", () => {
     });
 
     it("denies live rebind/unbind despite original or dual membership, before any writes", async () => {
-      const { sessionName, team, stub } = await session("workspace");
+      const { sessionName, team, stub } = await session("workspace", MEMBER);
       const other = await otherTeam();
       const users = new UserStore(env.DB);
       await users.createIdentity({ userId: MEMBER, provider: "slack", providerUserId: "U-SCOPE" });
@@ -603,7 +604,7 @@ describe("HTTP session access by enforcement mode", () => {
       expect(runtime).not.toHaveBeenCalled();
     });
 
-    it("still enforces membership, role, suspension, and private collaboration after a scope match", async () => {
+    it("still enforces membership, role, suspension, and ownership after a scope match", async () => {
       const { sessionName, team } = await session("workspace");
       await new UserStore(env.DB).createIdentity({
         userId: MEMBER,
@@ -654,13 +655,19 @@ describe("HTTP session access by enforcement mode", () => {
           expect(await response.json()).toEqual(body);
         }
       }
+      // A collaborator reads the private session but may not write to it: only its owner may.
       await new SessionCollaboratorStore(env.DB).add(sessionName, MEMBER, CREATOR);
       for (const resource of SLACK_WRITES) {
         const response = await slackWrite(
           `/sessions/${sessionName}/${resource}?channel=slack:C1`,
           mode
         );
-        expect(response.status).toBe(resource === "prompt" ? 200 : 201);
+        expect(response.status, resource).toBe(403);
+        expect(await response.json()).toEqual({
+          error: "Only Integration User can steer this session. Start your own.",
+          code: "session_action_denied",
+          reason_code: "not_session_owner",
+        });
       }
     });
 
@@ -684,17 +691,20 @@ describe("HTTP session access by enforcement mode", () => {
             method: "POST",
             body: JSON.stringify({ content: "Other integration" }),
           });
-          expect(response.status).toBe(resource === "prompt" ? 200 : 400);
-          if (resource === "attachments") {
-            expect(await response.json()).toEqual({ error: "Invalid multipart form data" });
-          }
+          // Past the scope gate, session admission refuses a write from someone else.
+          expect(response.status).toBe(403);
+          expect(await response.json()).toMatchObject({ reason_code: "not_session_owner" });
         }
       }
+      // The Slack actor's own session, so its PR and media writes reach their handlers.
+      const slackActor = await new UserStore(env.DB).getIdentity("slack", "U-OUTSIDE-SCOPE");
+      const slackOwned = await initSession({ userId: slackActor!.userId });
+      await waitForSandboxStatus(slackOwned.stub, "failed");
       for (const [resource, message] of [
         ["pr", "title and body are required"],
         ["media", "Invalid multipart form data"],
       ]) {
-        const response = await fetchMode(`/sessions/${sessionName}/${resource}`, mode, {
+        const response = await fetchMode(`/sessions/${slackOwned.sessionName}/${resource}`, mode, {
           service: "slack-bot",
           actor: "slack:U-OUTSIDE-SCOPE",
           method: "POST",
@@ -786,7 +796,7 @@ describe("HTTP session access by enforcement mode", () => {
   });
 
   it.each(["off", "shadow", "on"] as const)(
-    "requires current membership for workspace-visible team interaction in %s mode",
+    "requires current membership and ownership for workspace-visible team interaction in %s mode",
     async (mode) => {
       const { sessionName, team, stub } = await session("workspace");
       await queryDO(
@@ -846,8 +856,26 @@ describe("HTTP session access by enforcement mode", () => {
           expect(body).not.toHaveProperty(`session.${field}`);
         }
       }
-      await new TeamMembershipStore(env.DB).add(team.id, MEMBER);
-      const as = { userId: MEMBER, role: "member" } as const;
+      // Membership alone does not let a member steer the creator's session.
+      const memberships = new TeamMembershipStore(env.DB);
+      await memberships.add(team.id, MEMBER);
+      const member = { userId: MEMBER, role: "member" } as const;
+      const refused = await fetchMode(`/sessions/${sessionName}/sandbox-access`, mode, {
+        as: member,
+      });
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({ reason_code: "not_session_owner" });
+      expect(
+        await (await fetchMode(`/sessions/${sessionName}`, mode, { as: member })).json()
+      ).toMatchObject({
+        session: {
+          capabilities: { canRead: true, canCollaborate: false, canSandbox: false },
+          interactionRestriction: "Only Integration User can steer this session. Start your own.",
+        },
+      });
+      // The creator steers it once they are a current member again.
+      await memberships.add(team.id, CREATOR);
+      const as = { userId: CREATOR, role: "member" } as const;
       expect(
         (await fetchMode(`/sessions/${sessionName}/sandbox-access`, mode, { as })).status
       ).toBe(200);
@@ -862,6 +890,7 @@ describe("HTTP session access by enforcement mode", () => {
       ).toMatchObject({
         session: {
           capabilities: { canCollaborate: true, canManageLifecycle: true, canSandbox: true },
+          interactionRestriction: null,
         },
       });
     }

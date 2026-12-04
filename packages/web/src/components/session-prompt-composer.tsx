@@ -118,6 +118,7 @@ export function SessionPromptComposer({
             onArchive={session.onArchive}
             onUnarchive={session.onUnarchive}
             capabilities={session.capabilities}
+            interactionRestriction={prompt.restriction}
           />
         </div>
 
@@ -178,13 +179,21 @@ export function SessionPromptComposer({
               >
                 <PaperclipIcon className="w-5 h-5" />
               </button>
-              {prompt.isProcessing && session.capabilities.lifecycle && (
+              {prompt.isProcessing && (session.capabilities.lifecycle || restricted) && (
                 <button
                   type="button"
                   onClick={prompt.onStopExecution}
-                  className="p-2 text-destructive hover:bg-destructive-muted transition"
-                  title="Stop current prompt; queued prompts will continue"
+                  disabled={!session.capabilities.lifecycle}
+                  className="p-2 text-destructive hover:bg-destructive-muted transition disabled:opacity-30 disabled:cursor-not-allowed"
+                  title={
+                    session.capabilities.lifecycle
+                      ? "Stop current prompt; queued prompts will continue"
+                      : (prompt.restriction ?? undefined)
+                  }
                   aria-label="Stop current prompt; queued prompts will continue"
+                  aria-description={
+                    session.capabilities.lifecycle ? undefined : (prompt.restriction ?? undefined)
+                  }
                 >
                   <StopIcon className="w-5 h-5" />
                 </button>

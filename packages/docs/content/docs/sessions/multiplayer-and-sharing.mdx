@@ -1,10 +1,10 @@
 ---
 title: Multiplayer and sharing
-description: Choose session visibility, share private sessions with collaborators, and understand how ownership, team membership, and roles affect access.
+description: Choose session visibility, share private sessions with collaborators, and understand who can read a session and who can steer it.
 audience: user
 owner: control-plane
 status: published
-lastReviewed: "2026-10-04"
+lastReviewed: "2026-12-04"
 relatedCode:
   - packages/shared/src/types/session-access.ts
   - packages/control-plane/src/authorization/teams-enforcement.ts
@@ -23,7 +23,32 @@ relatedCode:
   - packages/web/src/components/session-actions.ts
 ---
 
-This page explains who can see and prompt a session, how to bring a colleague into one, and what each person's role lets them do.
+This page explains who can see a session, who can steer it, how to bring a colleague in to read one, and what each person's role lets them do.
+
+## Who can interact with a session
+
+Everyone who can see a session can read it. Only its owner can interact with it: prompt it, open its sandbox, or stop, archive, rename, or retry it. The owner is:
+
+- For a session you started, you.
+- For a run of an automation you own, you, since the run executes as the automation's owner.
+- For a run of a team-owned automation, every current member of the owning team. Such a session runs on API keys only and is never bound to anyone's subscription account.
+
+Administrators and workspace Owners get no exception. They can still read a session they can see, delete it, and pause an automation, but they cannot steer someone else's session. Collaborators on a private session can read it, and cannot steer it either.
+
+Anyone else who tries is refused with a message that names the owner:
+
+```text
+Only <owner> can steer this session. Start your own.
+```
+
+Each way into a session reports it the same way:
+
+- The web app shows the composer, the stop button, Archive, and the terminal and editor controls disabled, with that message as the reason. The session stays readable.
+- A Slack or Linear follow-up from anyone else gets that message in the thread. A Slack reply that would steer an automation's run is refused and then evaluated as a new trigger, which runs as the automation's owner.
+- `oi send`, the MCP server's `send_prompt`, and the API answer `403` with the reason code `not_session_owner` and the same message. Sandbox access and tunnel URLs, stopping, and archiving answer the same way.
+- GitHub review feedback steers a pull request's session through Autofix only when the reviewer's linked GitHub account is the session's owner, or a member of the owning team on a team-owned automation's run. Other people's feedback is skipped, and the GitHub App replies on the pull request that only the person who started the session can steer it. A bot's review is skipped without a reply.
+
+To build on someone else's work, start your own session.
 
 ## Ownership and visibility
 
@@ -60,9 +85,9 @@ For deployments upgrading from private team defaults, migration `0085_team_defau
 
 Use **Copy link** (in the More menu above the composer on desktop, or in the "Session actions" menu on phones) to copy the session URL. Sending the link does not grant access: the recipient must already pass the session's access checks.
 
-For a private session, an authorized owning user or workspace Owner can open **Collaborators** in the right sidebar, choose **Add collaborator**, and click **Add**. Use **Remove** to revoke a grant. Team-owned sessions accept only active current members of the owning team as collaborators. If a collaborator leaves that team, their stored grant no longer gives access. Managing collaborators on a team-owned session also requires current membership, even for the owning user or workspace Owner, except when removing your own grant. Collaborator status never grants team membership or a workspace role.
+For a private session, an authorized owning user or workspace Owner can open **Collaborators** in the right sidebar, choose **Add collaborator**, and click **Add**. A collaborator can read the private session; only its owner can steer it. Use **Remove** to revoke a grant. Team-owned sessions accept only active current members of the owning team as collaborators. If a collaborator leaves that team, their stored grant no longer gives access. Managing collaborators on a team-owned session also requires current membership, even for the owning user or workspace Owner, except when removing your own grant. Collaborator status never grants team membership or a workspace role.
 
-Collaborators still need the appropriate workspace permissions to prompt or use sandbox tools. A workspace Owner reading through audited break-glass access does not thereby gain collaboration or sandbox access: those require being the owning user or a collaborator. Other administrative actions remain subject to their own checks.
+A collaborator, or a workspace Owner reading through audited break-glass access, does not gain prompting, sandbox, or lifecycle access: those belong to the session's owner. Other administrative actions remain subject to their own checks.
 
 Once authorized, the other person sees the shared timeline and sandbox status. Private sessions cannot be published to Slack, and actorless bot services cannot read them, even if a user can.
 
@@ -94,12 +119,12 @@ Prompts queued by PR Feedback Autofix carry a "Resumed by PR feedback" header th
 
 ## Collaboration patterns
 
-- **Start and steer.** One person writes the initial prompt and moves on. A colleague opens the link later, reads the timeline, and sends the follow-up that corrects course. Follow-ups queue behind the running turn regardless of who sent them.
-- **Pair debugging.** Two people watch the same run. One reads tool output in the timeline while the other checks the diff in the Changes panel, and either can stop the turn if it goes wrong.
-- **Hand-off.** Share the link at the end of your day. The next person sees the full history, the queued prompts, and the current sandbox state, and continues in the same branch.
+- **Review a run.** One person steers the session. A colleague opens the link, reads the timeline, and checks the diff in the Changes panel, then tells the owner what to correct.
+- **Hand-off.** Share the link at the end of your day. The next person sees the full history and the current branch, and starts their own session to continue the work.
+- **Team automations.** On a run of a team-owned automation, any member of the team can send the follow-up that corrects course. Follow-ups queue behind the running turn regardless of who sent them, so agree on who is steering before two of you send corrections at once.
 - **Teaching.** Newer team members can read sessions they have access to and see how others prompt and how the agent works through a task.
 
-Because follow-ups are queued in order, agree on who is steering before both of you send corrections at once. The queued prompt stack above the composer shows what is waiting, and anyone authorized for that session's lifecycle actions can remove a queued prompt.
+The queued prompt stack above the composer shows what is waiting, and the session's owner can remove a queued prompt.
 
 ## What not to put in a session
 
@@ -122,7 +147,7 @@ Workspace roles grant feature permissions, not unconditional access to every ses
 | Member                  | Can prompt and contribute, and can stop turns, remove queued prompts, rename, archive and unarchive (`sessions.lifecycle`), retry a failed diff, and use the terminal, code-server, VNC, and tunnels (`sessions.sandbox_access`). |
 | Administrator and Owner | Member feature permissions plus workspace administration, still subject to session access checks.                                                                                                                                 |
 
-Lifecycle actions (stop, rename, archive, unarchive, remove a queued prompt, retry the diff) need `sessions.lifecycle`. Prompting needs `sessions.collaborate`. Sandbox tools need `sessions.sandbox_access`. **Except for collaborator self-removal, every non-read action on a team-owned session requires current owning-team membership**, including for its owning user, Administrators, and Owners. Private prompting and sandbox access additionally require being the owning user or a collaborator.
+Lifecycle actions (stop, rename, archive, unarchive, remove a queued prompt, retry the diff) need `sessions.lifecycle`. Prompting needs `sessions.collaborate`. Sandbox tools need `sessions.sandbox_access`. Each of them also requires being the session's owner, as described in [Who can interact with a session](#who-can-interact-with-a-session). Except for collaborator self-removal, every non-read action on a team-owned session requires current owning-team membership, including for its owning user, Administrators, and Owners.
 
 Role changes and suspensions take effect on the next request. A browser that already has the session open is rechecked at least every five minutes, so someone whose access was removed can keep a live connection for up to five minutes.
 
@@ -133,7 +158,8 @@ Role changes and suspensions take effect on the next request. A browser that alr
 | The Sessions page says "You do not have permission to view sessions."                     | Your account holds no role that can read sessions. Every built-in role, Viewer included, can, so your workspace access has been removed or suspended. | Ask a workspace Owner or Administrator to check your account under Settings › Workspace access.                         |
 | A colleague cannot open a session link                                                    | The session's visibility excludes them, or their team-owned collaborator grant no longer applies.                                                     | Check the audience and their current team membership; for Private, ask the session owner to add them as a collaborator. |
 | A person whose access was removed or suspended still sees live updates in an open session | Live connections are rechecked at least every five minutes, not on every event.                                                                       | Wait up to five minutes; the connection closes on the next recheck. New requests are refused immediately.               |
-| A session link is unavailable, or you can read but cannot act                             | Visibility, collaborator status, team membership, or feature permissions do not allow the operation                                                   | Ask the owning user or team lead to check access. Administrator status alone does not bypass team action checks.        |
+| A session link is unavailable                                                             | Visibility, collaborator status, team membership, or feature permissions do not allow reading it                                                      | Ask the owning user or team lead to check access. Administrator status alone does not bypass team action checks.        |
+| You can read a session but the composer and sandbox controls are disabled                 | Only the session's owner can steer it                                                                                                                 | Start your own session, or ask the owner to send the follow-up.                                                         |
 
 ## Next steps
 

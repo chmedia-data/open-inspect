@@ -19,7 +19,6 @@ import {
   startProviderDeviceAuthorizationResponseSchema,
   sessionModelProviderAuthResponseSchema,
   foreignSubscriptionAccount,
-  providerAccountOwnerOnlyMessage,
 } from "./provider-accounts";
 
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
@@ -336,12 +335,12 @@ describe("provider account response schemas", () => {
   });
 });
 
-describe("owner-only subscription sessions", () => {
+describe("subscription account ownership", () => {
   const accounts = [
     { provider: "anthropic" as const, ownerUserId: "user-a", ownerDisplayName: "Ada" },
   ];
 
-  it("lets the owner prompt and refuses everyone else", () => {
+  it("finds an account the user does not own", () => {
     expect(foreignSubscriptionAccount(accounts, "user-a")).toBeNull();
     expect(foreignSubscriptionAccount(accounts, "user-b")).toBe(accounts[0]);
     expect(foreignSubscriptionAccount(accounts, null)).toBe(accounts[0]);
@@ -351,14 +350,5 @@ describe("owner-only subscription sessions", () => {
   it("treats an ownerless account as no one's", () => {
     const ownerless = [{ provider: "openai" as const, ownerUserId: null, ownerDisplayName: null }];
     expect(foreignSubscriptionAccount(ownerless, "user-a")).toBe(ownerless[0]);
-  });
-
-  it("names the owner and the subscription in the refusal", () => {
-    expect(providerAccountOwnerOnlyMessage(accounts[0])).toBe(
-      "This session runs on Ada's Claude account. Only they can prompt it. Start your own session."
-    );
-    expect(providerAccountOwnerOnlyMessage({ provider: "openai", ownerDisplayName: null })).toBe(
-      "This session runs on another member's ChatGPT account. Only they can prompt it. Start your own session."
-    );
   });
 });

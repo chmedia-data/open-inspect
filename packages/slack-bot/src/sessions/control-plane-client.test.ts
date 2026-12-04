@@ -140,17 +140,30 @@ describe("prompt harness refusal", () => {
     });
   });
 
-  it("keeps the control plane's message when only the account's owner may prompt", async () => {
-    const message =
-      "This session runs on Ada's Claude account. Only they can prompt it. Start your own session.";
+  it("keeps the control plane's message when only the session's owner may steer it", async () => {
+    const message = "Only Ada can steer this session. Start your own.";
     const fetch = vi.fn(async () =>
-      okJson({ error: message, code: "PROVIDER_ACCOUNT_OWNER_ONLY" }, 403)
+      okJson(
+        { error: message, code: "session_action_denied", reason_code: "not_session_owner" },
+        403
+      )
     );
 
     expect(await sendPrompt(makeEnv(fetch), promptOptions)).toEqual({
       ok: false,
-      reason: "provider_account_owner_only",
+      reason: "session_owner_only",
       message,
+    });
+  });
+
+  it("treats another session action denial as forbidden", async () => {
+    const fetch = vi.fn(async () =>
+      okJson({ error: "Forbidden", code: "session_action_denied", reason_code: "not_member" }, 403)
+    );
+
+    expect(await sendPrompt(makeEnv(fetch), promptOptions)).toEqual({
+      ok: false,
+      reason: "forbidden",
     });
   });
 

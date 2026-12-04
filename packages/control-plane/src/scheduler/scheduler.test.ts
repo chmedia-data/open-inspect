@@ -3020,7 +3020,7 @@ describe("Scheduler", () => {
           .mockResolvedValueOnce(sampleRunRow({ session_id: sessionIds[1] }));
         mockEvaluateSessionAdmission
           .mockResolvedValueOnce({ kind: "allowed", legacyPermission: null })
-          .mockResolvedValueOnce({ kind: "action_denied", reason: "not_collaborator" });
+          .mockResolvedValueOnce({ kind: "action_denied", reason: "not_member" });
         const requests = vi.fn(async (_request: Request, _sessionId: string) =>
           Response.json({ messageId: "msg-steer", status: "queued" })
         );
@@ -3423,6 +3423,41 @@ describe("Scheduler", () => {
       );
       // Not treated as a concurrency skip.
       expect(mockStore.insertSkippedInvocation).not.toHaveBeenCalled();
+    });
+
+    it("evaluates a reply from someone who may read but not steer the session as a new trigger", async () => {
+      mockGetSlackAutomationsForChannel.mockResolvedValue([sampleSlackAutomation]);
+      mockStore.getLatestContinuableRun.mockResolvedValue(
+        sampleRunRow({ id: "done-run", status: "completed", session_id: "sess-owned" })
+      );
+      mockStore.getActiveRunForKey.mockResolvedValue(null);
+      mockEvaluateSessionAdmission.mockResolvedValueOnce({
+        kind: "action_denied",
+        reason: "not_session_owner",
+        message: "Only Ada can steer this session. Start your own.",
+      });
+      const requests = vi.fn(async (_request: Request, _sessionId: string) =>
+        Response.json({ messageId: "msg-steer", status: "queued" })
+      );
+      const env = createEnv();
+      env.SESSION = fakeSessionRuntimeDispatch(requests);
+
+      const result = await createScheduler(env).event(makeSlackEvent());
+
+      expect(mockEvaluateSessionAdmission).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        "sess-owned",
+        "collaborate",
+        null
+      );
+      expect(result.steered).toBe(0);
+      expect(requests.mock.calls.map(([, sessionId]) => sessionId)).not.toContain("sess-owned");
+      expect(mockStore.insertInvocationGuarded).toHaveBeenCalledWith(
+        expect.objectContaining({
+          invocation: expect.objectContaining({ automation_id: "auto-slack", source: "event" }),
+        })
+      );
     });
 
     describe("webhook sessionKey", () => {

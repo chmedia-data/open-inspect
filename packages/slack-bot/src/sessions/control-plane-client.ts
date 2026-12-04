@@ -14,7 +14,7 @@ import { signedControlPlaneFetch, type ControlPlaneEnv } from "../internal-auth"
 import { createLogger } from "../logger";
 import { buildSessionTargetRequestFields, targetId, type SlackSessionTarget } from "../targets";
 import type { CallbackContext } from "@open-inspect/shared/types/session-api";
-import { PROVIDER_ACCOUNT_OWNER_ONLY_CODE } from "@open-inspect/shared/types/provider-accounts";
+import { sessionOwnerOnlyRefusal } from "@open-inspect/shared/types/session-access";
 import { OUTBOUND_REQUEST_TIMEOUT_MS } from "../request-options";
 import type { SlackActorIdentity } from "../user-identity";
 import { z } from "zod";
@@ -58,10 +58,10 @@ export type SendPromptResult =
   /** The session's harness cannot run the prompt's model; `message` is the control plane's explanation. */
   | { ok: false; reason: "harness_model_incompatible"; message: string }
   /**
-   * The session runs on another person's subscription account, which only they may prompt;
+   * Only the session's owner (or, on a team-owned automation's run, its team) may steer it;
    * `message` is the control plane's explanation.
    */
-  | { ok: false; reason: "provider_account_owner_only"; message: string };
+  | { ok: false; reason: "session_owner_only"; message: string };
 
 export interface CreateSessionFailure {
   error: { status: number; code?: string; reasonCode?: string; repository?: string };
@@ -305,9 +305,8 @@ export async function sendPrompt(
       if (response.status === 400 && body.code === "HARNESS_MODEL_INCOMPATIBLE" && body.error) {
         return { ok: false, reason: "harness_model_incompatible", message: body.error };
       }
-      if (response.status === 403 && body.code === PROVIDER_ACCOUNT_OWNER_ONLY_CODE && body.error) {
-        return { ok: false, reason: "provider_account_owner_only", message: body.error };
-      }
+      const ownerOnly = sessionOwnerOnlyRefusal(response.status, body);
+      if (ownerOnly) return { ok: false, reason: "session_owner_only", message: ownerOnly };
       return {
         ok: false,
         reason:

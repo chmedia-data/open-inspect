@@ -264,6 +264,7 @@ async function teamSessions(
         ownerTeamId: row.ownerTeamId,
         visibility: row.visibility,
         collaboratorIds: collaborators.get(row.id) ?? [],
+        automationId: row.automationId ?? null,
       },
       mode
     ),

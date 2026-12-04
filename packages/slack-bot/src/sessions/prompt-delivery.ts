@@ -44,7 +44,7 @@ export type DeliverPromptResult =
    * "channel_scope_denied": close the thread for everyone; its channel authority no longer matches.
    * "transient": the prompt send failed; the user should be told to retry.
    * "harness_model_incompatible": the session's harness cannot run the prompt's model.
-   * "provider_account_owner_only": the session runs on someone else's subscription account.
+   * "session_owner_only": only the session's owner may steer it.
    */
   | Exclude<SendPromptResult, { ok: true }>
   /**

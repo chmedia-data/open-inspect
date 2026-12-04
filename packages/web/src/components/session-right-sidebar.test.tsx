@@ -665,16 +665,15 @@ describe("SessionRightSidebar", () => {
     expect(screen.getByText("main")).toBeVisible();
   });
 
-  it("shows why the sandbox is closed on a session that runs on someone else's subscription", () => {
-    const reason =
-      "This session runs on a personal ChatGPT account. Only its owner can open the sandbox terminal and editor.";
+  it("shows why the sandbox is closed on someone else's session", () => {
+    const reason = "Only Ada can steer this session. Start your own.";
     render(
       <Sidebar
         sessionId="session-1"
         sessionState={{
           ...sessionState,
           sandboxStatus: "ready",
-          sandboxRestriction: reason,
+          interactionRestriction: reason,
         }}
         participants={[]}
         presenceSynced={false}

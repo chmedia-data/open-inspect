@@ -622,7 +622,7 @@ describe("Child session operations (list, get, cancel)", () => {
       ["prompt", { content: "Continue" }],
       ["cancel", { cancelNested: false }],
     ] as const)(
-      "requires the parent prompt author's current team membership to %s a team child",
+      "requires the parent prompt author's current team membership to %s a team automation's child",
       async (action, body) => {
         const { pName, childName, parentStub, childStub, sandboxToken, store } =
           await setupParentAndChild({ childStatus: "active" });
@@ -660,6 +660,16 @@ describe("Child session operations (list, get, cancel)", () => {
         expect(messages?.count).toBe(0);
 
         await new TeamMembershipStore(env.DB).add("team_child_ops", authorId);
+        // Membership alone does not steer a team's session: only its owner does.
+        expect((await SELF.fetch(url, init)).status).toBe(404);
+        expect((await store.get(childName))?.status).toBe("active");
+
+        // On a run of the team's automation, any current member of the team may.
+        await env.DB.prepare(
+          "UPDATE sessions SET automation_id = 'automation_child_ops' WHERE id IN (?, ?)"
+        )
+          .bind(pName, childName)
+          .run();
         expect((await SELF.fetch(url, init)).status).toBe(200);
       }
     );
@@ -668,10 +678,15 @@ describe("Child session operations (list, get, cancel)", () => {
       const { pName, childName, store } = await setupParentAndChild({ childStatus: "active" });
       const grandchildName = await setupNestedSession(store, childName, 2, "private-grandchild");
       await isolateChild(grandchildName, "private");
+      // The human owns the parent and child, so only the grandchild is outside their reach.
+      const humanId = "11111111111111111111111111111111";
+      await env.DB.prepare("UPDATE sessions SET user_id = ? WHERE id IN (?, ?)")
+        .bind(humanId, pName, childName)
+        .run();
 
       const response = await serviceFetch(
         `https://test.local/sessions/${pName}/children/${childName}/cancel`,
-        { method: "POST", as: { userId: "11111111111111111111111111111111", role: "member" } }
+        { method: "POST", as: { userId: humanId, role: "member" } }
       );
       expect(response.status).toBe(404);
       expect((await store.get(childName))?.status).toBe("active");
@@ -790,8 +805,23 @@ describe("Child session operations (list, get, cancel)", () => {
       ]);
     });
 
-    it("preserves a different parent prompt author in the child", async () => {
+    it("preserves a teammate's parent prompt authorship in a team automation's child", async () => {
       const { pName, childName, parentStub, childStub, sandboxToken } = await setupParentAndChild();
+      // Only on a run of a team's automation may someone other than the owner prompt the parent.
+      const teammateId = "44444444444444444444444444444444";
+      await serviceFetch("https://test.local/me/authorization", {
+        as: { userId: teammateId, role: "member" },
+      });
+      await env.DB.prepare(
+        "INSERT INTO teams (id, slug, name, created_at, updated_at) VALUES ('team_child_ops', 'child-ops', 'Child Ops', 1, 1)"
+      ).run();
+      await new TeamMembershipStore(env.DB).add("team_child_ops", teammateId);
+      await env.DB.prepare(
+        `UPDATE sessions SET owner_team_id = 'team_child_ops', visibility = 'team',
+           automation_id = 'automation_child_ops' WHERE id IN (?, ?)`
+      )
+        .bind(pName, childName)
+        .run();
       const [processing] = await queryDO<{ id: string }>(
         parentStub,
         "SELECT id FROM messages WHERE status = 'processing'"
@@ -805,7 +835,7 @@ describe("Child session operations (list, get, cancel)", () => {
            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'member', ?)`,
           "participant-second-user",
           "slack:U2",
-          "canonical-2",
+          teammateId,
           "222",
           "second-user",
           "Second User",
@@ -822,7 +852,7 @@ describe("Child session operations (list, get, cancel)", () => {
         state.storage.sql.exec(
           "UPDATE messages SET author_id = ?, admitted_canonical_user_id = ? WHERE id = ?",
           secondUser.id,
-          "canonical-2",
+          teammateId,
           processing.id
         );
       });
@@ -860,7 +890,7 @@ describe("Child session operations (list, get, cancel)", () => {
       expect(messages).toEqual([
         {
           user_id: "slack:U2",
-          canonical_user_id: "canonical-2",
+          canonical_user_id: teammateId,
           scm_user_id: "222",
           scm_login: "second-user",
           scm_name: "Second User",

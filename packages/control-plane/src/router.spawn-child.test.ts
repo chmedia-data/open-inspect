@@ -127,16 +127,18 @@ describe("handleSpawnChild prompt enqueue handling", () => {
   };
 
   const makeStore = (
-    parentUserId: string | null = null,
+    parentUserId: string | null = "canonical-user-123",
     context: typeof spawnContext = spawnContext,
     environmentId: string | null = "env_parent",
     ownerTeamId: string | null = null,
-    visibility: SessionVisibility = "workspace"
+    visibility: SessionVisibility = "workspace",
+    automationId: string | null = null
   ) => ({
     get: vi.fn().mockResolvedValue({
       id: parentId,
       userId: parentUserId,
       ownerTeamId,
+      automationId,
       visibility,
       repoOwner: context.repoOwner,
       repoName: context.repoName,
@@ -327,7 +329,7 @@ describe("handleSpawnChild prompt enqueue handling", () => {
   }
 
   it("rejects a repository-backed child when the actor cannot use repositories", async () => {
-    const store = makeStore(null, spawnContext, null, "team_alpha");
+    const store = makeStore("canonical-user-123", spawnContext, null, "team_alpha");
     vi.mocked(SessionIndexStore).mockImplementation(function () {
       return store as never;
     });
@@ -350,7 +352,7 @@ describe("handleSpawnChild prompt enqueue handling", () => {
   });
 
   it("rejects an environment-backed child when the actor cannot use environments", async () => {
-    const store = makeStore(null, spawnContext, "env_parent", "team_alpha");
+    const store = makeStore("canonical-user-123", spawnContext, "env_parent", "team_alpha");
     vi.mocked(SessionIndexStore).mockImplementation(function () {
       return store as never;
     });
@@ -507,6 +509,7 @@ describe("handleSpawnChild prompt enqueue handling", () => {
   );
 
   it("uses the active author's membership and ownership rather than the parent owner's", async () => {
+    // A team-owned automation's run, so a member of its team may steer it, not only its executor.
     const context = {
       ...spawnContext,
       promptAuthor: {
@@ -515,7 +518,14 @@ describe("handleSpawnChild prompt enqueue handling", () => {
         canonicalUserId: "canonical-author-2",
       },
     };
-    const store = makeStore("former-owner", context, null, "team_alpha");
+    const store = makeStore(
+      "former-owner",
+      context,
+      null,
+      "team_alpha",
+      "workspace",
+      "automation-team"
+    );
     vi.mocked(SessionIndexStore).mockImplementation(function () {
       return store as never;
     });
@@ -704,7 +714,7 @@ describe("handleSpawnChild prompt enqueue handling", () => {
       // The spawning prompt was queued before its author was linked to an account.
       promptAccountUserId: null,
     };
-    const store = makeStore("canonical-user-1", activeAuthorContext as never);
+    const store = makeStore("canonical-user-123", activeAuthorContext as never);
     vi.mocked(SessionIndexStore).mockImplementation(function () {
       return store as never;
     });

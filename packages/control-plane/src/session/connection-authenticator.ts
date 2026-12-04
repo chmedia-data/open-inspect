@@ -1,7 +1,11 @@
 import { isSessionPromptable } from "@open-inspect/shared/types/session-activity";
 import type { EffectiveAuthorization } from "@open-inspect/shared/rbac";
 import {
+  SESSION_OWNER_ONLY_REASON,
   checkSessionAccess,
+  sessionInteractionDenial,
+  isTeamAutomationSession,
+  sessionOwnerOnlyMessage,
   type AccessDenialReason,
   type AccessDecision,
   type SessionAction,
@@ -55,9 +59,6 @@ import { effectiveSessionCapabilities } from "../authorization/session-admission
 const WS_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 /** Dependencies for authenticating sockets and validating browser authorization. */
-const SANDBOX_RESTRICTION_UNAVAILABLE =
-  "Sandbox access could not be checked. Reload the session to try again.";
-
 export interface SessionConnectionAuthenticatorDeps {
   wsManager: SessionWebSocketManager;
   sessionCoreRepository: SessionCoreRepository;
@@ -84,15 +85,10 @@ export interface SessionConnectionAuthenticatorDeps {
     connectionId: string
   ) => Promise<void>;
   /**
-   * Why this user may not prompt the session, shown to them on subscribe. Display only: prompt
-   * admission enforces the same rule.
+   * Why someone other than the owner may not steer this session, naming its owner. Display only:
+   * the access rules refuse the interaction itself.
    */
-  getPromptAuthorRefusal?: (userId: string) => Promise<string | null>;
-  /**
-   * Why this user may not open the session's sandbox, or null. Enforced here: a refused viewer
-   * gets a snapshot without sandbox URLs and `canSandbox: false`.
-   */
-  getSandboxAccessRefusal?: (userId: string) => Promise<string | null>;
+  describeOwnerOnlyRefusal?: (row: SessionAccessRow) => Promise<string>;
   /** The session-scoped logger; upgrade/subscribe paths also receive request-scoped children. */
   log: Logger;
 }
@@ -463,19 +459,12 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
         }
       }
       const enrichment = await this.deps.snapshotReader.resolveSessionSnapshotEnrichment();
-      const promptRestriction = await this.resolvePromptRestriction(
-        participant.canonical_user_id ?? participant.user_id,
-        log
-      );
-      const sandboxRestriction = await this.resolveSandboxRestriction(
-        participant.canonical_user_id ?? participant.user_id,
-        log
-      );
       const capabilities = effectiveSessionCapabilities(
         resolution.viewer,
         resolution.row,
         resolution.mode
       );
+      const interactionRestriction = await this.resolveInteractionRestriction(resolution, log);
       const clientInfo: ClientInfo = {
         participantId: participant.id,
         userId: participant.canonical_user_id ?? participant.user_id,
@@ -493,10 +482,9 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
             ws,
             clientInfo,
             enrichment,
-            sandboxRestriction ? { ...capabilities, canSandbox: false } : capabilities,
+            capabilities,
             canManageSessionBudget(resolution.row.ownerUserId, resolution.authorization),
-            promptRestriction,
-            sandboxRestriction
+            interactionRestriction
           )
         );
         if (!activated) {
@@ -540,8 +528,7 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
     enrichment: Parameters<SessionSnapshotReader["readSessionSnapshot"]>[0],
     capabilities: SessionCapabilities,
     canManageBudget: boolean,
-    promptRestriction: string | null,
-    sandboxRestriction: string | null
+    interactionRestriction: string | null
   ): boolean {
     const { wsManager, snapshotReader } = this.deps;
     const snapshot = snapshotReader.readSessionSnapshot(enrichment);
@@ -557,8 +544,7 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
         session: {
           ...authorizedSnapshot.session,
           capabilities,
-          promptRestriction,
-          sandboxRestriction,
+          interactionRestriction,
         },
         participantId: client.participantId,
         participant: {
@@ -576,27 +562,27 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
     return true;
   }
 
-  /** Fails closed: the snapshot carries the sandbox URLs only when the lookup clears the viewer. */
-  private async resolveSandboxRestriction(userId: string, log: Logger): Promise<string | null> {
+  /**
+   * Why this viewer may not interact with the session, or null. Best effort on the owner's name:
+   * a failed lookup falls back to the unnamed wording.
+   */
+  private async resolveInteractionRestriction(
+    resolution: { viewer: SessionViewer; row: SessionAccessRow },
+    log: Logger
+  ): Promise<string | null> {
+    const decision = checkSessionAccess(resolution.viewer, resolution.row, "collaborate");
+    if (decision.allowed || decision.reason !== SESSION_OWNER_ONLY_REASON) return null;
+    const fallback = sessionOwnerOnlyMessage({
+      ownerDisplayName: null,
+      teamAutomation: isTeamAutomationSession(resolution.row),
+    });
     try {
-      return (await this.deps.getSandboxAccessRefusal?.(userId)) ?? null;
+      return (await this.deps.describeOwnerOnlyRefusal?.(resolution.row)) ?? fallback;
     } catch (error) {
-      log.warn("Failed to resolve sandbox restriction", {
+      log.warn("Failed to describe the owner-only restriction", {
         error: error instanceof Error ? error : String(error),
       });
-      return SANDBOX_RESTRICTION_UNAVAILABLE;
-    }
-  }
-
-  /** Best effort: a failed lookup shows no reason, and prompt admission still refuses. */
-  private async resolvePromptRestriction(userId: string, log: Logger): Promise<string | null> {
-    try {
-      return (await this.deps.getPromptAuthorRefusal?.(userId)) ?? null;
-    } catch (error) {
-      log.warn("Failed to resolve prompt restriction", {
-        error: error instanceof Error ? error : String(error),
-      });
-      return null;
+      return fallback;
     }
   }
 
@@ -619,7 +605,12 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
     }
     this.observeShadowReadDenial(ws, resolution);
     const decision = this.decide(resolution, action);
-    return decision.allowed ? { kind: "allowed" } : { kind: "denied", reason: decision.reason };
+    if (decision.allowed) return { kind: "allowed" };
+    if (decision.reason !== SESSION_OWNER_ONLY_REASON) {
+      return { kind: "denied", reason: decision.reason };
+    }
+    const message = await this.resolveInteractionRestriction(resolution, this.deps.log);
+    return { kind: "denied", reason: decision.reason, ...(message ? { message } : {}) };
   }
 
   /** Observe only allowed reads; a hypothetical denial must never revoke the lease. */
@@ -673,9 +664,11 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
     if (resolverDecides(resolution.mode, resolution.row, action)) {
       return checkSessionAccess(resolution.viewer, resolution.row, action);
     }
-    return resolution.authorization.permissions.includes(legacyPermissionForAction(action))
-      ? { allowed: true }
-      : { allowed: false, reason: "missing_permission" };
+    if (!resolution.authorization.permissions.includes(legacyPermissionForAction(action))) {
+      return { allowed: false, reason: "missing_permission" };
+    }
+    // Interaction stays the owner's in every mode, on the legacy path too.
+    return sessionInteractionDenial(resolution.viewer, resolution.row, action) ?? { allowed: true };
   }
 
   /** Return authorized client state, recovering an unexpired lease after hibernation. */

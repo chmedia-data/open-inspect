@@ -349,14 +349,16 @@ describe("handleAgentSessionEvent harness selection", () => {
     expect(issueSessionWrites).toBe(0);
   });
 
-  it("tells a collaborator in the thread that only the account's owner can prompt", async () => {
-    const refusal =
-      "This session runs on Ada's Claude account. Only they can prompt it. Start your own session.";
+  it("tells someone else in the thread that only the session's owner can steer it", async () => {
+    const refusal = "Only Ada can steer this session. Start your own.";
     const { activities, activityContents } = await delegate({
       config: null,
       existingSession: true,
       promptResponse: () =>
-        Response.json({ error: refusal, code: "PROVIDER_ACCOUNT_OWNER_ONLY" }, { status: 403 }),
+        Response.json(
+          { error: refusal, code: "session_action_denied", reason_code: "not_session_owner" },
+          { status: 403 }
+        ),
     });
 
     expect(activityContents).toContainEqual({ type: "error", body: refusal });

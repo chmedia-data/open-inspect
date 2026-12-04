@@ -1,6 +1,8 @@
 import {
+  SESSION_OWNER_ONLY_REASON,
   checkSessionAccess,
   sessionCapabilities,
+  sessionInteractionDenial,
   type AccessDenialReason,
   type SessionAccessRow,
   type SessionAction,
@@ -16,7 +18,7 @@ import type { RequestContext } from "../http/request-context";
 import type { Env } from "../types";
 import { auditPrivateSessionBreakGlass } from "./request-audit";
 import { slackPostGate } from "./slack-post-gate";
-import { sessionSandboxAccessRefusal } from "../model-provider-accounts/session-account-ownership";
+import { sessionOwnerOnlyRefusalMessage } from "./session-owner-only";
 import {
   legacyPermissionForAction,
   parseTeamsEnforcementMode,
@@ -58,10 +60,12 @@ export function effectiveSessionCapabilities(
   if (viewer.kind !== "user" || resolverDecides(mode, row, "read")) {
     return capabilities;
   }
+  // The legacy path checks the permission only; interaction stays the owner's in every mode.
   const has = (action: SessionAction, resolved: boolean) =>
     resolverDecides(mode, row, action)
       ? resolved
-      : viewer.permissions.includes(legacyPermissionForAction(action));
+      : viewer.permissions.includes(legacyPermissionForAction(action)) &&
+        !sessionInteractionDenial(viewer, row, action);
   return {
     ...capabilities,
     canRead: has("read", capabilities.canRead),
@@ -78,11 +82,8 @@ export type SessionAdmissionOutcome =
   | { kind: "allowed"; legacyPermission: PermissionId | null };
 
 /**
- * Resolve one D1 session; a null slot is used by body-ID batches, not item routes.
- *
- * Sandbox access on a session bound to a subscription account is also limited to the account's
- * owner, in every enforcement mode and for admins too: the sandbox's terminal can read the
- * session's credentials.
+ * Resolve one D1 session; a null slot is used by body-ID batches, not item routes. An owner-only
+ * denial carries the message to show the person refused.
  */
 export async function evaluateSessionAdmission(
   ctx: RequestContext,
@@ -91,29 +92,6 @@ export async function evaluateSessionAdmission(
   action: SessionAction,
   slot: "session" | "child" | null = "session",
   enforceAlways = false
-): Promise<SessionAdmissionOutcome> {
-  const outcome = await evaluateSessionAccessAdmission(
-    ctx,
-    env,
-    sessionId,
-    action,
-    slot,
-    enforceAlways
-  );
-  if (outcome.kind !== "allowed" || action !== "sandbox" || !ctx.authorization) return outcome;
-  const refusal = await sessionSandboxAccessRefusal(ctx.db, sessionId, ctx.authorization.userId);
-  return refusal
-    ? { kind: "action_denied", reason: "provider_account_owner_only", message: refusal }
-    : outcome;
-}
-
-async function evaluateSessionAccessAdmission(
-  ctx: RequestContext,
-  env: Env,
-  sessionId: string,
-  action: SessionAction,
-  slot: "session" | "child" | null,
-  enforceAlways: boolean
 ): Promise<SessionAdmissionOutcome> {
   const mode = enforceAlways ? "on" : teamsEnforcementMode(ctx, env);
   const row = await new SessionIndexStore(ctx.db).get(sessionId);
@@ -127,7 +105,12 @@ async function evaluateSessionAccessAdmission(
       slackPostGate(row, ctx.serviceTeamId ? { teamId: ctx.serviceTeamId } : null))
   ) {
     const admission = {
-      row: { ...row, ownerUserId: row.userId ?? null, collaboratorIds: [] },
+      row: {
+        ...row,
+        ownerUserId: row.userId ?? null,
+        collaboratorIds: [],
+        automationId: row.automationId ?? null,
+      },
       viewer: viewerFromContext(ctx, new Map()),
     };
     if (slot === "session") ctx.sessionAdmission = admission;
@@ -135,7 +118,30 @@ async function evaluateSessionAccessAdmission(
     return { kind: "not_found" };
   }
 
+  const ownerOnly = async (accessRow: SessionAccessRow): Promise<SessionAdmissionOutcome> => ({
+    kind: "action_denied",
+    reason: SESSION_OWNER_ONLY_REASON,
+    message: await sessionOwnerOnlyRefusalMessage(ctx.db, accessRow),
+  });
+  // The legacy path reports a missing permission first, as the route's `permission_required`;
+  // interaction is still the owner's alone once the permission is held.
+  const legacyOwnerGate = (viewer: SessionViewer, accessRow: SessionAccessRow) =>
+    viewer.kind === "user" &&
+    viewer.permissions.includes(legacyPermissionForAction(action)) &&
+    sessionInteractionDenial(viewer, accessRow, action) !== null;
+
   if (mode === "off" && !resolverDecides(mode, row, action)) {
+    // Off mode skips the resolver, but interaction is still the owner's alone. A team-owned
+    // automation's run never takes this path: its non-read actions always use the resolver.
+    const accessRow = {
+      ...row,
+      ownerUserId: row.userId ?? null,
+      collaboratorIds: [],
+      automationId: row.automationId ?? null,
+    };
+    if (ctx.authorization && legacyOwnerGate(viewerFromContext(ctx, new Map()), accessRow)) {
+      return ownerOnly(accessRow);
+    }
     return { kind: "allowed", legacyPermission: legacyPermissionForAction(action) };
   }
 
@@ -150,6 +156,7 @@ async function evaluateSessionAccessAdmission(
     ...row,
     ownerUserId: row.userId ?? null,
     collaboratorIds: await new SessionCollaboratorStore(ctx.db).listUserIds(sessionId),
+    automationId: row.automationId ?? null,
   };
   if (slot === "session") ctx.sessionAdmission = { row: accessRow, viewer };
   if (slot === "child") ctx.childSessionAdmission = { row: accessRow, viewer };
@@ -168,7 +175,12 @@ async function evaluateSessionAccessAdmission(
   // The signed route grant authorizes actorless actions; the service resolver only checks visibility.
   const decision = viewer.kind === "service" ? null : checkSessionAccess(viewer, accessRow, action);
   if (resolverDecides(mode, row, action) && decision && !decision.allowed) {
-    return { kind: "action_denied", reason: decision.reason };
+    return decision.reason === SESSION_OWNER_ONLY_REASON
+      ? ownerOnly(accessRow)
+      : { kind: "action_denied", reason: decision.reason };
+  }
+  if (!resolverDecides(mode, row, action) && legacyOwnerGate(viewer, accessRow)) {
+    return ownerOnly(accessRow);
   }
   if (mode === "shadow") {
     const reason = !read.allowed

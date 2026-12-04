@@ -99,10 +99,10 @@ describe("explainError on a refusal", () => {
 
   it("relays a session's owner-only refusal without blaming the token", () => {
     const refusal = new ControlPlaneError(
-      "POST /sessions/s1/prompt returned 403: This session runs on Ada's Claude account. Only they can prompt it. Start your own session.",
+      "POST /sessions/s1/prompt returned 403: Only Ada can steer this session. Start your own.",
       403,
       "http",
-      { code: "PROVIDER_ACCOUNT_OWNER_ONLY" }
+      { code: "session_action_denied", reasonCode: "not_session_owner" }
     );
     expect(explainError(refusal, CONFIG, parseCommand(["send", "s1", "continue"]))).toEqual({
       message: refusal.message,

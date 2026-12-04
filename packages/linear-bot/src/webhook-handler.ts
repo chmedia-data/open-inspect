@@ -7,7 +7,7 @@ import { abortable } from "@open-inspect/shared/abortable";
 import type { LinearCallbackContext } from "@open-inspect/shared/types/session-api";
 import { ACTOR_EMAIL_REQUIRED_CODE } from "@open-inspect/shared/types/actors";
 import { MAX_WEB_PROMPT_CHARS } from "@open-inspect/shared/types/prompts";
-import { PROVIDER_ACCOUNT_OWNER_ONLY_CODE } from "@open-inspect/shared/types/provider-accounts";
+import { sessionOwnerOnlyRefusal } from "@open-inspect/shared/types/session-access";
 import { checkHarnessCompatibility, getHarnessLabel } from "@open-inspect/shared/harnesses";
 import { z } from "zod";
 import type { Env, AgentSessionWebhook, AgentSessionWebhookIssue } from "./types";
@@ -445,7 +445,7 @@ async function handleFollowUp(
     await emitAgentActivity(client, agentSessionId, {
       type: "error",
       body:
-        (await providerAccountOwnerOnlyRefusal(promptRes)) ??
+        sessionOwnerOnlyRefusal(promptRes.status, await promptRes.json().catch(() => null)) ??
         "Failed to send follow-up to the existing session.",
     });
   }
@@ -457,20 +457,6 @@ async function handleFollowUp(
     agent_session_id: agentSessionId,
     duration_ms: Date.now() - startTime,
   });
-}
-
-const controlPlaneRefusalSchema = z.object({ error: z.string().min(1), code: z.string() });
-
-/**
- * The control plane's explanation when the session runs on another person's subscription
- * account, which only they may prompt; null for any other failure.
- */
-async function providerAccountOwnerOnlyRefusal(response: Response): Promise<string | null> {
-  if (response.status !== 403) return null;
-  const body = controlPlaneRefusalSchema.safeParse(await response.json().catch(() => null));
-  return body.success && body.data.code === PROVIDER_ACCOUNT_OWNER_ONLY_CODE
-    ? body.data.error
-    : null;
 }
 
 async function handleNewSession(

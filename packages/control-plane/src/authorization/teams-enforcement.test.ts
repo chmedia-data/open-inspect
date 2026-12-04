@@ -56,6 +56,7 @@ describe("teams enforcement", () => {
         ownerUserId: "user_one",
         visibility: "workspace",
         collaboratorIds: [],
+        automationId: null,
       };
       for (const roleKey of ["member", "administrator", "owner"] as const) {
         const viewer: SessionViewer = {
@@ -79,6 +80,7 @@ describe("teams enforcement", () => {
           effectiveSessionCapabilities(viewer, { ...row, ownerTeamId: null }, mode)
         ).toMatchObject({
           canRead: true,
+          // The viewer owns the session, so interaction stays theirs.
           canCollaborate: true,
           canManageLifecycle: true,
           canDelete: true,

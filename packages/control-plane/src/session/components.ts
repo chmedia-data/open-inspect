@@ -175,6 +175,7 @@ import {
 } from "../authorization/session-socket-audit";
 import type { TeamRole } from "@open-inspect/shared/types/teams";
 import type { SessionWebSocket } from "../platform-ports";
+import { sessionOwnerOnlyRefusalMessage } from "../authorization/session-owner-only";
 
 /**
  * Timeout for WebSocket authentication (in milliseconds).
@@ -582,7 +583,8 @@ export function createSessionRuntime(platform: SessionPlatform, env: Env): Sessi
           messageId,
         });
     },
-    (authorUserId) => userEnvResolver.getPromptAuthorRefusal(authorUserId)
+    (authorUserId) => userEnvResolver.getPromptAuthorRefusal(authorUserId),
+    (githubUserId) => userEnvResolver.getAutofixAuthorRefusal(githubUserId)
   );
 
   // Tier 7 — services over the queue and lifecycle.
@@ -909,8 +911,7 @@ export function createSessionRuntime(platform: SessionPlatform, env: Env): Sessi
     snapshotReader,
     schedulePullRequestRefresh,
     scmProviderName,
-    getPromptAuthorRefusal: (userId) => userEnvResolver.getPromptAuthorRefusal(userId),
-    getSandboxAccessRefusal: (userId) => userEnvResolver.getSandboxAccessRefusal(userId),
+    describeOwnerOnlyRefusal: (row) => sessionOwnerOnlyRefusalMessage(db, row),
     resolveSessionViewer: async (userId, options) => {
       try {
         const mode = parseTeamsEnforcementMode(env.TEAMS_ENFORCEMENT);
@@ -945,6 +946,7 @@ export function createSessionRuntime(platform: SessionPlatform, env: Env): Sessi
             ownerTeamId: session.ownerTeamId,
             visibility: session.visibility,
             collaboratorIds,
+            automationId: session.automationId ?? null,
           },
         };
       } catch (error) {

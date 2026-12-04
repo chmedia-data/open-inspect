@@ -23,6 +23,7 @@ import {
   SUBSCRIPTION_PROVIDER_IDS,
   type SessionSubscriptionAccount,
 } from "@open-inspect/shared/types/provider-accounts";
+import { isTeamAutomationSession } from "@open-inspect/shared";
 import type { Pinned } from "../session/pinned";
 import type { SessionSkillManifestInput } from "../session/skill-resolution";
 import {
@@ -215,6 +216,16 @@ function normalizeSessionRepositoryFields(session: SessionEntry): {
 }
 
 /** D1-backed session index and viewer-specific list projection. */
+/** A team-owned automation's run was about to be bound to a person's subscription account. */
+export class TeamAutomationSubscriptionError extends Error {
+  constructor() {
+    super(
+      "A team-owned automation's session runs on API keys only, never on a subscription account"
+    );
+    this.name = "TeamAutomationSubscriptionError";
+  }
+}
+
 export class SessionIndexStore {
   constructor(private readonly db: SqlDatabase) {}
 
@@ -242,6 +253,17 @@ export class SessionIndexStore {
     }
     if (session.providerAuth && !isCompleteProviderAuth(session.providerAuth)) {
       throw new Error("Session provider auth snapshot must include every subscription provider");
+    }
+    // A team-owned automation's run is steered by every member of its team, so it must never run
+    // on one person's subscription seat. Admission already refuses such a pin; this holds the line.
+    if (
+      isTeamAutomationSession({
+        ownerTeamId: session.ownerTeamId,
+        automationId: session.automationId ?? null,
+      }) &&
+      session.providerAuth?.some((auth) => auth.authMode === "provider_account")
+    ) {
+      throw new TeamAutomationSubscriptionError();
     }
 
     const sessionStmt = this.db

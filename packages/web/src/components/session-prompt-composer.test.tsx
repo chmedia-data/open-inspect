@@ -245,9 +245,8 @@ describe("SessionPromptComposer", () => {
     expect(screen.getByDisplayValue("Continue later")).toBeEnabled();
   });
 
-  it("disables the composer and says why when the session runs on someone else's account", () => {
-    const reason =
-      "This session runs on Ada's Claude account. Only they can prompt it. Start your own session.";
+  it("disables the composer and says why on someone else's session", () => {
+    const reason = "Only Ada can steer this session. Start your own.";
     render(<ComposerHarness initialValue="Can I help?" restriction={reason} />);
 
     expect(screen.getByText(reason)).toHaveAttribute("role", "status");
@@ -255,6 +254,18 @@ describe("SessionPromptComposer", () => {
     expect(screen.getByTitle(/Send/)).toBeDisabled();
     expect(screen.getByTitle("Attach images")).toBeDisabled();
     expect(screen.getByRole("button", { name: /model and effort/i })).toBeDisabled();
+  });
+
+  it("shows stop disabled, with why, to someone else while the session runs", () => {
+    const reason = "Only Ada can steer this session. Start your own.";
+    render(<ComposerHarness isProcessing restriction={reason} canManageLifecycle={false} />);
+
+    const stop = screen.getByRole("button", {
+      name: "Stop current prompt; queued prompts will continue",
+    });
+    expect(stop).toBeDisabled();
+    expect(stop).toHaveAttribute("title", reason);
+    expect(stop).toHaveAttribute("aria-description", reason);
   });
 
   it("offers pinned skills in the follow-up textarea", async () => {

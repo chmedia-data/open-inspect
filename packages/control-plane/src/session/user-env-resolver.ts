@@ -23,14 +23,17 @@ import {
 } from "../sandbox/managed-provider-env";
 import {
   foreignSubscriptionAccount,
-  providerAccountOwnerOnlyMessage,
   SUBSCRIPTION_PROVIDER_DISPLAY_METADATA,
   type SessionProviderAuthMode,
   type SubscriptionProviderId,
 } from "@open-inspect/shared/types/provider-accounts";
 import { ModelProviderAccountStore } from "../db/model-provider-accounts";
 import { canUseProviderAccount } from "../model-provider-accounts/account-access";
-import { sessionSandboxAccessRefusal } from "../model-provider-accounts/session-account-ownership";
+import { isSessionInteractor, isTeamAutomationSession } from "@open-inspect/shared";
+import type { TeamRole } from "@open-inspect/shared/types/teams";
+import { TeamMembershipStore } from "../db/team-memberships";
+import { UserStore } from "../db/user-store";
+import { sessionOwnerOnlyRefusalMessage } from "../authorization/session-owner-only";
 import type { SqlDatabase } from "../db/sql-database";
 import type { Logger } from "../logger";
 import { resolvePublicSessionId } from "./public-session-id";
@@ -121,29 +124,54 @@ export class UserEnvResolver {
   }
 
   /**
-   * Why this canonical user may not prompt the session, or null when they may. A session bound to
-   * a subscription account takes prompts only from that account's owner; a session on API keys
-   * stays collaborative.
+   * Why this canonical user may not prompt the session, or null when they may. Interaction is the
+   * owner's alone: the session's creator, or on a team-owned automation's run a member of its team.
+   * An unidentified author (null) is the session's own system work, such as an agent's prompt to its
+   * child; it is refused only on a session bound to a subscription account, which is never system
+   * work's to use.
    */
   async getPromptAuthorRefusal(authorUserId: string | null): Promise<string | null> {
-    const session = this.sessionCoreRepository.getSession();
-    if (!session) return null;
-    const accounts = await new SessionIndexStore(this.db).listSubscriptionAccounts(
-      resolvePublicSessionId(session, this.durableObjectId)
-    );
-    const foreign = foreignSubscriptionAccount(accounts, authorUserId);
-    return foreign ? providerAccountOwnerOnlyMessage(foreign) : null;
+    return this.interactionRefusal(authorUserId, "system_work");
   }
 
-  /** Why this canonical user may not open the session's sandbox, or null when they may. */
-  async getSandboxAccessRefusal(userId: string): Promise<string | null> {
+  /**
+   * Why review feedback from this GitHub user may not steer the session, or null when it may.
+   * Autofix acts for its reviewer, so the reviewer's linked account must be the session's owner (or
+   * a member of a team-owned automation's team). An unlinked reviewer, a bot included, is refused.
+   */
+  async getAutofixAuthorRefusal(githubUserId: string): Promise<string | null> {
+    const identity = await new UserStore(this.db).getIdentity("github", githubUserId);
+    return this.interactionRefusal(identity?.userId ?? null, "refused");
+  }
+
+  private async interactionRefusal(
+    authorUserId: string | null,
+    unidentified: "system_work" | "refused"
+  ): Promise<string | null> {
     const session = this.sessionCoreRepository.getSession();
     if (!session) return null;
-    return sessionSandboxAccessRefusal(
-      this.db,
-      resolvePublicSessionId(session, this.durableObjectId),
-      userId
-    );
+    const sessionId = resolvePublicSessionId(session, this.durableObjectId);
+    const store = new SessionIndexStore(this.db);
+    const indexed = await store.get(sessionId);
+    if (!indexed) return null;
+    const row = {
+      ownerUserId: indexed.userId ?? null,
+      ownerTeamId: indexed.ownerTeamId,
+      automationId: indexed.automationId ?? null,
+    };
+    if (authorUserId === null) {
+      const refused =
+        unidentified === "refused" ||
+        foreignSubscriptionAccount(await store.listSubscriptionAccounts(sessionId), null) !== null;
+      return refused ? sessionOwnerOnlyRefusalMessage(this.db, row) : null;
+    }
+    const memberships =
+      isTeamAutomationSession(row) && row.ownerUserId !== authorUserId
+        ? await new TeamMembershipStore(this.db).listForUser(authorUserId)
+        : new Map<string, TeamRole>();
+    return isSessionInteractor(authorUserId, row, memberships)
+      ? null
+      : sessionOwnerOnlyRefusalMessage(this.db, row);
   }
 
   /**

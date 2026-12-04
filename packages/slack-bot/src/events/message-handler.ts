@@ -398,8 +398,8 @@ async function handleIncomingMessage(params: IncomingMessageParams): Promise<voi
       );
       return;
     }
-    if (promptResult.reason === "provider_account_owner_only") {
-      // Refused for this person only: the thread stays open for the account's owner.
+    if (promptResult.reason === "session_owner_only") {
+      // Refused for this person only: the thread stays open for the session's owner.
       await postMessage(env.SLACK_BOT_TOKEN, channel, promptResult.message, {
         thread_ts: threadTs,
       });

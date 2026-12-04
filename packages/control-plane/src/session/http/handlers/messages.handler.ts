@@ -20,11 +20,11 @@ import {
   PromptQueueFullError,
   HarnessModelIncompatibleError,
   PromptRequestConflictError,
-  ProviderAccountOwnerOnlyError,
+  SessionOwnerOnlyError,
   SessionNotPromptableError,
   SandboxPromptBlockedError,
 } from "../../message-queue";
-import { PROVIDER_ACCOUNT_OWNER_ONLY_CODE } from "@open-inspect/shared/types/provider-accounts";
+import { sessionOwnerOnlyBody } from "../../../authorization/session-owner-only";
 
 /**
  * HTTP boundary for the prompt/event/artifact/message/trace endpoints: parses
@@ -78,11 +78,8 @@ export class MessagesHandler {
           { status: 409 }
         );
       }
-      if (error instanceof ProviderAccountOwnerOnlyError) {
-        return Response.json(
-          { error: error.message, code: PROVIDER_ACCOUNT_OWNER_ONLY_CODE },
-          { status: 403 }
-        );
+      if (error instanceof SessionOwnerOnlyError) {
+        return Response.json(sessionOwnerOnlyBody(error.message), { status: 403 });
       }
       log.error("handleEnqueuePrompt error", {
         error: error instanceof Error ? error : String(error),

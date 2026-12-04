@@ -1,4 +1,4 @@
-import { checkSessionAccess } from "@open-inspect/shared";
+import { checkSessionAccess, sessionInteractionDenial } from "@open-inspect/shared";
 import { AuthorizationService } from "../authorization/service";
 import {
   legacyPermissionForAction,
@@ -40,7 +40,12 @@ export async function assertMcpUserAccess(
   )
     throw new McpError("mcp_denied");
   const mode = parseTeamsEnforcementMode(env.TEAMS_ENFORCEMENT);
-  const row = { ...session, ownerUserId: session.userId ?? null, collaboratorIds };
+  const row = {
+    ...session,
+    ownerUserId: session.userId ?? null,
+    collaboratorIds,
+    automationId: session.automationId ?? null,
+  };
   const viewer = {
     kind: "user" as const,
     userId,
@@ -52,9 +57,10 @@ export async function assertMcpUserAccess(
   for (const action of ["read", "collaborate"] as const) {
     const decision = checkSessionAccess(viewer, row, action);
     if (
-      resolverDecides(mode, row, action)
+      (resolverDecides(mode, row, action)
         ? !decision.allowed
-        : !authorization.permissions.includes(legacyPermissionForAction(action))
+        : !authorization.permissions.includes(legacyPermissionForAction(action))) ||
+      sessionInteractionDenial(viewer, row, action)
     )
       throw new McpError("mcp_denied");
   }

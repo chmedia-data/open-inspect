@@ -3,7 +3,7 @@ import { env } from "cloudflare:test";
 import { createCloudflareEnv } from "../../src/cloudflare/platform";
 import { ModelProviderAccountStore } from "../../src/db/model-provider-accounts";
 import { ProviderDefaultStore } from "../../src/db/provider-account-defaults";
-import { SessionIndexStore } from "../../src/db/session-index";
+import { SessionIndexStore, TeamAutomationSubscriptionError } from "../../src/db/session-index";
 import { initializeSession } from "../../src/session/initialize";
 import { resolvedPin } from "../../src/session/pinned";
 import { emptySelection } from "../../src/memory/selection";
@@ -101,5 +101,40 @@ describe("session provider auth persistence", () => {
         },
       ]
     );
+  });
+
+  it("never binds a team-owned automation's session to a subscription account", async () => {
+    const sessionId = `team-automation-${Date.now()}`;
+    const store = new SessionIndexStore(env.DB);
+
+    await expect(
+      store.create({
+        id: sessionId,
+        title: null,
+        repoOwner: null,
+        repoName: null,
+        model: "openai/gpt-5.2",
+        reasoningEffort: null,
+        baseBranch: null,
+        status: "created",
+        ownerTeamId: "team-1",
+        automationId: "automation-1",
+        visibility: "workspace",
+        userId: "user-1",
+        createdAt: 1,
+        updatedAt: 1,
+        providerAuth: [
+          { provider: "anthropic", authMode: "api_key", selectionSource: "api_key_fallback" },
+          {
+            provider: "openai",
+            authMode: "provider_account",
+            providerAccountId: FIRST_ACCOUNT_ID,
+            selectionSource: "user_default",
+          },
+          { provider: "xai", authMode: "api_key", selectionSource: "api_key_fallback" },
+        ],
+      })
+    ).rejects.toBeInstanceOf(TeamAutomationSubscriptionError);
+    await expect(store.get(sessionId)).resolves.toBeNull();
   });
 });

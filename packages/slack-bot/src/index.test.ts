@@ -2177,13 +2177,12 @@ describe("POST /events", () => {
       slackFetch.mockRestore();
     });
 
-    it("tells a collaborator in the thread that only the account's owner can prompt", async () => {
+    it("tells someone else in the thread that only the session's owner can steer it", async () => {
       const slackFetch = mockSlackFetch();
-      const refusal =
-        "This session runs on Ada's Claude account. Only they can prompt it. Start your own session.";
+      const refusal = "Only Ada can steer this session. Start your own.";
       const env = makeSessionEnv([], {
         enabledModels: [anthropicModel],
-        prompt: { error: refusal, code: "PROVIDER_ACCOUNT_OWNER_ONLY" },
+        prompt: { error: refusal, code: "session_action_denied", reason_code: "not_session_owner" },
         promptStatus: 403,
       });
       await seedThread(env, anthropicModel);

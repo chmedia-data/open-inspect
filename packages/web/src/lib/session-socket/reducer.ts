@@ -385,7 +385,7 @@ export function sessionSocketReducer(
       return updateSessionState(state, (session) => ({
         ...session,
         capabilities: action.session.capabilities,
-        sandboxRestriction: action.session.sandboxRestriction,
+        interactionRestriction: action.session.interactionRestriction,
         ownerTeamId: action.session.ownerTeamId,
         ownerUserId: action.session.ownerUserId,
         visibility: action.session.visibility,

@@ -170,29 +170,9 @@ The choice is fixed when the session is created. A harness that cannot use accou
 
 ## Who can prompt a session
 
-A session that runs on a connected account for any provider accepts prompts only from the account's owner, who is also the session's creator. Everyone else who can open the session can still read it, but their prompt is refused with:
+Only a session's owner can prompt it, open its sandbox, or stop and archive it, whatever it runs on. On a session that runs on your account, that owner is you, so nobody else can steer your subscription or reach its credentials through the terminal. See [Who can interact with a session](/sessions/multiplayer-and-sharing#who-can-interact-with-a-session) for the full rule, the refusal message, and how each entry point reports it.
 
-```text
-This session runs on <owner>'s <subscription> account. Only they can prompt it. Start your own session.
-```
-
-The rule applies to every way a prompt reaches an existing session:
-
-- The web app shows the composer disabled, with that reason in place of the send button's usual state.
-- Slack and Linear follow-ups from anyone but the owner get the same message in the thread. A Slack reply that would steer an automation's session is refused the same way and is then evaluated as a new trigger.
-- `oi send` and the MCP server's `send_prompt` return the refusal with the code `PROVIDER_ACCOUNT_OWNER_ONLY`.
-- GitHub review feedback is never queued into such a session, because review feedback is no member's own prompt.
-
-Sessions where every provider runs on its API key stay collaborative. The control plane also refuses to hand a session's account credential to its sandbox unless the session's creator owns the account.
-
-## Who can open the sandbox
-
-The sandbox of a session on a connected account opens only to the account's owner. Its terminal and editor run with the session's credentials, so anyone with a shell there could take the owner's subscription. Everyone else, administrators and the workspace owner included, can still read the session, but cannot get the terminal, code-server, desktop, tunnel URLs, or the sandbox dashboard link:
-
-- `GET /sessions/<id>/sandbox-access` and `GET /sessions/<id>/tunnel-urls` answer `403` with the reason code `provider_account_owner_only` and the message `This session runs on a personal <subscription> account. Only its owner can open the sandbox terminal and editor.`
-- The session snapshot, over HTTP and on the WebSocket, reports `canSandbox: false` for them, leaves out the sandbox URLs, and carries the same message as `sandboxRestriction`. The web app's Tools panel shows it in place of the sandbox controls.
-
-Sessions where every provider runs on its API key keep the ordinary sandbox rules.
+Two checks stay in place behind that rule. The control plane refuses to hand a session's account credential to its sandbox unless the session's creator owns the account, and a team-owned automation's session can never be bound to a subscription account, because every member of its team may steer it.
 
 ## Select authentication per automation
 
@@ -210,7 +190,7 @@ A pin acts as its owner, the same way a personal MCP server does, so a pinned au
 - While an account is pinned, only the owner can edit or resume the automation. Anyone else, administrators included, gets `automation_owner_locked`, but can still pause or delete it. Resuming restarts scheduled runs on the owner's subscription, so it is refused with `This automation runs on its owner's <subscription> account, so only its owner can resume it.` and the web app shows Resume disabled with that reason.
 - The executor cannot change while an account is pinned. The owner switches the provider to API key first.
 - Only the owner can trigger a pinned automation manually. A manual run executes as whoever triggers it, and the automation runs on its owner's subscription, so anyone else, administrators included, is refused with `automation_owner_locked` and the message `This automation runs on its owner's <subscription> account, so only its owner can trigger it manually.` This covers the web app's Trigger Now control, which is shown disabled with that reason, `oi automations trigger`, and the MCP server's `trigger_automation`.
-- Scheduled runs, one-shot runs, launch retries, and runs started by a Slack, Linear, GitHub, Sentry, or webhook event execute as the owner, so they keep running on the pinned account whoever sent the event. A Slack reply from anyone but the owner cannot steer the run's session, as described in [Who can prompt a session](#who-can-prompt-a-session).
+- Scheduled runs, one-shot runs, launch retries, and runs started by a Slack, Linear, GitHub, Sentry, or webhook event execute as the owner, so they keep running on the pinned account whoever sent the event. A Slack reply from anyone but the owner cannot steer the run's session, as described in [Who can prompt a session](#who-can-prompt-a-session); it is evaluated as a new trigger instead.
 - Should a run of a pinned automation ever execute as someone other than the owner, it runs every provider on its API key, never on the owner's account.
 
 ## What account mode does to the sandbox

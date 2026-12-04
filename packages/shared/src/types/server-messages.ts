@@ -28,15 +28,10 @@ const sessionStateSchema = z.object({
   collaborators: z.array(z.string()).optional(),
   capabilities: sessionCapabilitiesSchema.optional(),
   /**
-   * Why this viewer may not prompt the session, or null. Per viewer, like `capabilities`: a
-   * session on a subscription account takes prompts only from the account's owner.
+   * Why this viewer may not interact with the session (prompt it, open its sandbox, stop or
+   * archive it), or null. Per viewer, like `capabilities`: interaction is the owner's alone.
    */
-  promptRestriction: z.string().nullable().optional(),
-  /**
-   * Why this viewer may not open the session's sandbox (terminal, editor, tunnels), or null. Per
-   * viewer: a session on a subscription account opens its sandbox only to the account's owner.
-   */
-  sandboxRestriction: z.string().nullable().optional(),
+  interactionRestriction: z.string().nullable().optional(),
   title: z.string().nullable(),
   repoOwner: z.string().nullable(),
   repoName: z.string().nullable(),

@@ -89,10 +89,17 @@ const AUTOFIX_FEEDBACK = {
 };
 
 /**
- * Make the Autofix turn the one processing, as if reviewer 7's GitHub account mapped to OWNER:
- * linked after the turn was queued, or before it with `linkedFirst`.
+ * Make the Autofix turn the one processing, reviewer 7's GitHub account being OWNER's (Autofix
+ * admits only the owner's feedback). The reviewer's participant is linked to OWNER after the turn
+ * was queued, or before it with `linkedFirst`.
  */
 async function processAutofixMappedToOwner(stub: DurableObjectStub, linkedFirst = false) {
+  if (!(await new UserStore(env.DB).getIdentity("github", "7")))
+    await new UserStore(env.DB).createIdentity({
+      userId: OWNER,
+      provider: "github",
+      providerUserId: "7",
+    });
   if (linkedFirst)
     await queryDO(
       stub,
@@ -105,6 +112,7 @@ async function processAutofixMappedToOwner(stub: DurableObjectStub, linkedFirst 
     body: JSON.stringify(AUTOFIX_FEEDBACK),
   });
   expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ kind: "enqueued" });
   await queryDO(
     stub,
     `UPDATE messages SET status = CASE WHEN autofix_feedback_key IS NOT NULL
@@ -250,16 +258,30 @@ describe("personal memory follows the session owner's prompts", () => {
     expect((await (await child("child-of-co-prompted", coPrompted.id))()).status).toBe(404);
   });
 
-  it("leaves personal memory on when someone else opens the sandbox", async () => {
+  it("keeps the sandbox to its owner and leaves personal memory on when the owner opens it", async () => {
     const record = await personalMemory();
     const sandbox = await ownedSession("sandbox-shared");
     await seedPrompt(sandbox.stub, OWNER);
     await readySandboxWithTools(sandbox.stub);
 
+    // A teammate who may read the session cannot reach the terminal that can read the owner's memory.
+    const refused = await serviceFetch(
+      `${BASE}/sessions/${sandbox.id}/sandbox-access`,
+      asUser(TEAMMATE)
+    );
+    expect(refused.status).toBe(403);
+    const refusal = await refused.text();
+    expect(JSON.parse(refusal)).toEqual({
+      error: "Only Integration User can steer this session. Start your own.",
+      code: "session_action_denied",
+      reason_code: "not_session_owner",
+    });
+    expect(refusal).not.toContain("terminal-secret");
+
     // Sandbox access is trusted like the session's other credentials (see docs/MEMORY.md).
     const access = await serviceFetch(
       `${BASE}/sessions/${sandbox.id}/sandbox-access`,
-      asUser(TEAMMATE)
+      asUser(OWNER)
     );
     expect(access.status).toBe(200);
     expect(await access.json()).toMatchObject({ ttyd: { token: "terminal-secret" } });

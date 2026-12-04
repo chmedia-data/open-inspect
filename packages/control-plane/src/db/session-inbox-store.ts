@@ -43,6 +43,7 @@ export type ScopedInboxSession = SessionInboxSession & {
   userId: string | null;
   ownerTeamId: string | null;
   visibility: SessionVisibility;
+  automationId: string | null;
 };
 
 export type ListSessionInboxSnapshotResult = Record<SessionInboxCategory, ListSessionInboxResult>;
@@ -70,6 +71,7 @@ function toListItem(row: InboxSessionRow): ScopedInboxSession {
     userId: row.user_id,
     ownerTeamId: row.owner_team_id,
     visibility: row.visibility,
+    automationId: row.automation_id,
     title: row.title,
     repoOwner: row.repo_owner,
     repoName: row.repo_name,

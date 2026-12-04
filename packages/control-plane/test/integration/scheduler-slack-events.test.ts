@@ -90,6 +90,13 @@ async function seedSlackAutomation(
   return id;
 }
 
+/**
+ * Only a session's owner may steer it, and an automation's run is owned by the automation's owner,
+ * so tests about steering make the Slack actor (U1) the automation's owner.
+ */
+const SLACK_ACTOR_USER_ID = "slack-actor-1";
+const ownedBySlackActor = { user_id: SLACK_ACTOR_USER_ID, created_by: SLACK_ACTOR_USER_ID };
+
 /** The automation's invocations, newest first. */
 async function fetchInvocations(store: AutomationStore, automationId: string) {
   const { invocations } = await store.listInvocations(automationId, { limit: 20, offset: 0 });
@@ -437,7 +444,7 @@ describe("Scheduler slack event handling (integration)", () => {
 
   it("holds a reply until the thread's starting run has queued its first prompt", async () => {
     const store = new AutomationStore(env.DB);
-    const id = await seedSlackAutomation(store);
+    const id = await seedSlackAutomation(store, ownedBySlackActor);
 
     // A run still in "starting" has not created its session yet. A reply is held
     // for it rather than dropped with the "already active" notice, and is queued
@@ -486,9 +493,50 @@ describe("Scheduler slack event handling (integration)", () => {
     ).toBeUndefined();
   });
 
-  it("steers the running session when the Slack actor may collaborate", async () => {
+  it("does not hold a non-owner's reply for a starting run and evaluates it as a new trigger", async () => {
     const store = new AutomationStore(env.DB);
+    // user-1 owns the automation; the Slack actor may read its runs but not steer them.
     const id = await seedSlackAutomation(store);
+    const concurrencyKey = "slack:C1:thread-held-not-owner";
+    const activeInvId = "inv-active-not-owner";
+    await env.DB.prepare(
+      `INSERT INTO automation_invocations
+         (id, automation_id, source, scheduled_at, trigger_key, concurrency_key,
+          trigger_metadata, skip_reason, failure_counted_at, created_at, updated_at)
+       VALUES (?, ?, 'event', NULL, 'slack:msg:C1:first', ?, NULL, NULL, NULL, ?, ?)`
+    )
+      .bind(activeInvId, id, concurrencyKey, Date.now(), Date.now())
+      .run();
+    await seedRun(
+      makeRunRow(id, {
+        id: "active-not-owner",
+        invocation_id: activeInvId,
+        status: "starting",
+        session_id: null,
+      })
+    );
+
+    const result = await sendEvent(
+      makeSlackEvent({ text: "deploy", concurrencyKey, triggerKey: "slack:msg:C1:second" })
+    );
+
+    // Refused rather than held, the reply matches the trigger and meets the active run.
+    expect(result).toEqual({
+      triggered: 0,
+      skipped: 1,
+      steered: 0,
+      invocationIds: [expect.not.stringMatching(activeInvId)],
+    });
+    expect(await store.getHeldPrompts("active-not-owner")).toHaveLength(0);
+    const invocations = await fetchInvocations(store, id);
+    expect(
+      invocations.find((invocation) => invocation.skipReason === "concurrent_run_active")
+    ).toBeDefined();
+  });
+
+  it("steers the running session when the Slack actor owns the automation", async () => {
+    const store = new AutomationStore(env.DB);
+    const id = await seedSlackAutomation(store, ownedBySlackActor);
 
     const concurrencyKey = "slack:C1:thread-steer";
     // Root message triggers the run and creates its session.
@@ -526,19 +574,20 @@ describe("Scheduler slack event handling (integration)", () => {
     "clears attribution on successive Slack follow-ups when current GitHub attribution is %s",
     async (scenario) => {
       const store = new AutomationStore(env.DB);
-      const automationId = await seedSlackAutomation(store);
+      const automationId = await seedSlackAutomation(store, ownedBySlackActor);
       await env.DB.prepare(
         `INSERT INTO user_identities
       (id, user_id, provider, provider_user_id, provider_login, provider_issuer, created_at, updated_at)
       VALUES ('actor-github', 'slack-actor-1', 'github', '42', 'reviewer', 'https://github.com', 1, 1)`
       ).run();
       const name = `slack-attribution-${crypto.randomUUID()}`;
+      // The run's session belongs to the automation's owner, who is the Slack actor here.
       const { stub } = await initNamedSession(name, {
         repoOwner: null,
         repoName: null,
         repoId: null,
-        userId: "user-1",
-        canonicalUserId: "user-1",
+        userId: SLACK_ACTOR_USER_ID,
+        canonicalUserId: SLACK_ACTOR_USER_ID,
       });
       const concurrencyKey = `slack:C1:${name}`;
       await seedRun(makeRunRow(automationId, { session_id: name, status: "running" }), {
@@ -689,7 +738,7 @@ describe("Scheduler slack event handling (integration)", () => {
 
   it("does not impose automation-launch grants on the Slack actor while steering", async () => {
     const store = new AutomationStore(env.DB);
-    const id = await seedSlackAutomation(store);
+    const id = await seedSlackAutomation(store, ownedBySlackActor);
     const concurrencyKey = "slack:C1:thread-actor-only";
     const rootResult = await sendEvent(
       makeSlackEvent({
@@ -731,7 +780,7 @@ describe("Scheduler slack event handling (integration)", () => {
 
   it("continues the same session on a reply after the run has completed", async () => {
     const store = new AutomationStore(env.DB);
-    const id = await seedSlackAutomation(store);
+    const id = await seedSlackAutomation(store, ownedBySlackActor);
 
     const concurrencyKey = "slack:C1:thread-done";
     // Root message triggers the run and creates its session.
@@ -785,5 +834,61 @@ describe("Scheduler slack event handling (integration)", () => {
       env.SESSION.get(env.SESSION.idFromName(rootRun.session_id!)),
       "failed"
     );
+  });
+
+  it("evaluates a non-owner's reply as a new trigger that runs as the automation's owner", async () => {
+    const store = new AutomationStore(env.DB);
+    // user-1 owns the automation; the Slack actor may read its runs but not steer them.
+    const id = await seedSlackAutomation(store);
+    const concurrencyKey = "slack:C1:thread-not-owner";
+    const rootResult = await sendEvent(
+      makeSlackEvent({
+        text: "deploy the api",
+        concurrencyKey,
+        triggerKey: "slack:msg:C1:root-not-owner",
+      })
+    );
+    expect(rootResult.triggered).toBe(1);
+    const [rootRun] = await fetchRuns(id);
+    await store.updateRun(rootRun!.id, { status: "completed", completed_at: Date.now() });
+
+    // A reply that does not match the trigger neither steers nor launches.
+    expect(
+      await sendEvent(
+        makeSlackEvent({
+          text: "thanks! can you also bump the version?",
+          concurrencyKey,
+          triggerKey: "slack:msg:C1:reply-not-owner",
+        })
+      )
+    ).toEqual({ triggered: 0, skipped: 0, steered: 0, invocationIds: [] });
+    expect(await fetchRuns(id)).toHaveLength(1);
+
+    // A reply that matches it launches a new run, executed as the automation's owner.
+    const matching = await sendEvent(
+      makeSlackEvent({
+        text: "please deploy again",
+        concurrencyKey,
+        triggerKey: "slack:msg:C1:reply-not-owner-deploy",
+      })
+    );
+    expect(matching).toMatchObject({ triggered: 1, skipped: 0, steered: 0 });
+    expect(matching.invocationIds).not.toEqual(rootResult.invocationIds);
+    const runs = await fetchRuns(id);
+    expect(runs).toHaveLength(2);
+    const newRun = runs.find((run) => run.id !== rootRun!.id)!;
+    expect(newRun.session_id).toBeTruthy();
+    expect(newRun.session_id).not.toBe(rootRun!.session_id);
+    const owner = await env.DB.prepare("SELECT user_id FROM sessions WHERE id = ?")
+      .bind(newRun.session_id)
+      .first<{ user_id: string }>();
+    expect(owner?.user_id).toBe("user-1");
+
+    for (const run of runs) {
+      await waitForSandboxStatus(
+        env.SESSION.get(env.SESSION.idFromName(run.session_id!)),
+        "failed"
+      );
+    }
   });
 });
