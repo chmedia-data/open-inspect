@@ -30,6 +30,7 @@ import {
   admittedAutomation,
   hydrateAutomationResponse,
 } from "./automation-shared";
+import { automationManualTriggerOwnerLock } from "./automation-mcp";
 
 const logger = createLogger("router:automations");
 
@@ -136,6 +137,10 @@ async function handleTriggerAutomation(
 
   const authorization = ctx.authorization;
   if (!authorization) return error("Authorization unavailable", 503);
+
+  // A manual firing executes as the caller, so a pinned automation runs by hand only for its owner.
+  const ownerLock = await automationManualTriggerOwnerLock(ctx, admittedAutomation(ctx).automation);
+  if (ownerLock) return ownerLock;
 
   const scmEnrichment = await resolveGitHubEnrichmentForRequest(
     new UserStore(ctx.db),

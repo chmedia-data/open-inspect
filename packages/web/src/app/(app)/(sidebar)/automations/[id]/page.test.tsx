@@ -9,6 +9,7 @@ import {
   MAX_AUTOMATION_INVOCATION_LIST_LIMIT,
   type AutomationCapabilities,
 } from "@open-inspect/shared/types/automations";
+import type { ModelProviderSelections } from "@open-inspect/shared/types/provider-accounts";
 import AutomationDetailPage from "./page";
 import { browserApiFetch } from "@/lib/browser-api-fetch";
 
@@ -42,7 +43,7 @@ const automation = {
   nextRunAt: null,
   consecutiveFailures: 0,
   createdBy: CURRENT_USER_ID,
-  userId: OTHER_USER_ID,
+  userId: OTHER_USER_ID as string,
   createdAt: 1,
   updatedAt: 1,
   deletedAt: null,
@@ -50,7 +51,7 @@ const automation = {
   triggerConfig: null,
   repositories: [],
   environmentIds: [],
-  providerSelections: {},
+  providerSelections: {} as ModelProviderSelections,
   capabilities: NO_CAPABILITIES as AutomationCapabilities,
 };
 
@@ -96,6 +97,9 @@ vi.mock("@/hooks/use-current-user-authorization", () => ({
     hasPermission: (permission: string) => permissions.includes(permission),
   }),
 }));
+vi.mock("@/lib/auth-session", () => ({
+  useAuthSession: () => ({ data: { user: { id: CURRENT_USER_ID } }, status: "authenticated" }),
+}));
 vi.mock("@/hooks/use-can-create-automation", () => ({
   useCanCreateAutomation: () => ({ canCreate, loading: false }),
 }));
@@ -132,6 +136,8 @@ beforeEach(() => {
   detail.evicted = false;
   detail.loading = false;
   automation.scheduleOnceAt = null;
+  automation.userId = OTHER_USER_ID;
+  automation.providerSelections = {};
 });
 afterEach(() => {
   cleanup();
@@ -279,5 +285,46 @@ describe("AutomationDetailPage authorization", () => {
       "href",
       "/automations/new?from=auto-1&teamId=team-1"
     );
+  });
+
+  describe("on an automation pinned to its owner's account", () => {
+    const PINNED: ModelProviderSelections = {
+      openai: { mode: "provider_account", accountId: "a".repeat(32) },
+    };
+    const REASON =
+      "This automation runs on its owner's ChatGPT account, so only its owner can trigger it manually.";
+
+    it("disables Trigger Now for anyone but the owner, with the reason", async () => {
+      automation.capabilities = { canRead: true, canManage: true, canTrigger: true };
+      automation.providerSelections = PINNED;
+      await renderPage();
+      await screen.findByRole("heading", { name: "Nightly review" });
+
+      const trigger = screen.getByRole("button", { name: "Trigger Now" });
+      expect(trigger).toBeDisabled();
+      expect(trigger).toHaveAccessibleDescription(REASON);
+      fireEvent.click(trigger);
+      expect(browserApiFetch).not.toHaveBeenCalled();
+    });
+
+    it("keeps Trigger Now enabled for the owner", async () => {
+      automation.capabilities = { canRead: true, canManage: true, canTrigger: true };
+      automation.providerSelections = PINNED;
+      automation.userId = CURRENT_USER_ID;
+      await renderPage();
+      await screen.findByRole("heading", { name: "Nightly review" });
+
+      expect(screen.getByRole("button", { name: "Trigger Now" })).toBeEnabled();
+      expect(screen.queryByText(REASON)).not.toBeInTheDocument();
+    });
+
+    it("keeps Trigger Now enabled for anyone on an unpinned automation", async () => {
+      automation.capabilities = { canRead: true, canManage: true, canTrigger: true };
+      automation.providerSelections = { openai: { mode: "api_key" } };
+      await renderPage();
+      await screen.findByRole("heading", { name: "Nightly review" });
+
+      expect(screen.getByRole("button", { name: "Trigger Now" })).toBeEnabled();
+    });
   });
 });

@@ -1,7 +1,8 @@
 /**
  * An automation pinned to its owner's subscription account through the deployed Worker against
  * real D1: like one that selects a personal MCP server, only its owner may edit or pin it, and its
- * executor cannot change while it is pinned.
+ * executor cannot change while it is pinned. Only its owner may trigger it manually, because a
+ * manual run executes as whoever triggers it.
  */
 
 import { env } from "cloudflare:test";
@@ -9,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AutomationStore } from "../../src/db/automation-store";
 import { cleanD1Tables } from "./cleanup";
 import { seedActiveUser, serviceFetch } from "./helpers";
+import { fetchRuns } from "./run-helpers";
 
 const BASE = "https://cp.test";
 const OWNER = "77777777777777777777777777777777";
@@ -161,5 +163,56 @@ describe("the owner lock on a pinned automation", () => {
       (await asUser(ADMIN, "/automations/auto-plain", { method: "PATCH", body: { userId: ADMIN } }))
         .status
     ).toBe(200);
+  });
+});
+
+describe("manual triggers of a pinned automation", () => {
+  /** The provider routing the run's session was created with. */
+  async function sessionProviderAuth(automationId: string) {
+    const [run] = await fetchRuns(automationId);
+    expect(run?.session_id).toEqual(expect.any(String));
+    const rows = await env.DB.prepare(
+      `SELECT provider, auth_mode, provider_account_id FROM session_model_provider_auth
+       WHERE session_id = ? ORDER BY provider`
+    )
+      .bind(run!.session_id)
+      .all<{ provider: string; auth_mode: string; provider_account_id: string | null }>();
+    return rows.results ?? [];
+  }
+
+  it("refuses an administrator and records no run", async () => {
+    await saveAutomation("auto-pinned", OWNER, OWNER_ACCOUNT);
+
+    const response = await asUser(ADMIN, "/automations/auto-pinned/trigger", { method: "POST" });
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      error:
+        "This automation runs on its owner's ChatGPT account, so only its owner can trigger it manually.",
+      code: "automation_owner_locked",
+    });
+    expect(await fetchRuns("auto-pinned")).toEqual([]);
+  });
+
+  it("runs the owner's trigger on the pinned account", async () => {
+    await saveAutomation("auto-pinned", OWNER, OWNER_ACCOUNT);
+
+    expect(
+      (await asUser(OWNER, "/automations/auto-pinned/trigger", { method: "POST" })).status
+    ).toBe(201);
+    expect(await sessionProviderAuth("auto-pinned")).toContainEqual({
+      provider: "openai",
+      auth_mode: "provider_account",
+      provider_account_id: OWNER_ACCOUNT,
+    });
+  });
+
+  it("lets an administrator trigger an unpinned automation", async () => {
+    await saveAutomation("auto-plain", OWNER);
+
+    expect(
+      (await asUser(ADMIN, "/automations/auto-plain/trigger", { method: "POST" })).status
+    ).toBe(201);
+    expect(await fetchRuns("auto-plain")).toHaveLength(1);
   });
 });

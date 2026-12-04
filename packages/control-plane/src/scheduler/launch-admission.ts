@@ -20,9 +20,10 @@ import type { ExecutionPrincipal } from "./launch-contracts";
  * and only when the automation is user-owned and its owner still owns the account; every
  * unpinned provider runs on its API key. Losing access fails the launch with a clear reason.
  *
- * A pin is the owner's own seat, so it applies only to a firing that executes as the owner. A
- * firing that executes as anyone else, such as a manual trigger by an administrator, runs every
- * provider on its API key, as it runs without the owner's personal MCP servers.
+ * A pin is the owner's own seat, so it applies only to a firing that executes as the owner. The
+ * trigger route refuses anyone else's manual firing of a pinned automation, and every other firing
+ * executes as the owner. As defense in depth, a firing that still executes as anyone else runs
+ * every provider on its API key, as it runs without the owner's personal MCP servers.
  */
 export async function resolveAutomationProviderAuth(
   db: SqlDatabase,

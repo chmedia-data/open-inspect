@@ -22,6 +22,8 @@ import { formatAutomationTargetsLabel } from "@/lib/repo-label";
 import { useAutomationActions } from "@/hooks/use-automation-actions";
 import { useAutomationScope } from "@/hooks/use-automation-scope";
 import { useCanCreateAutomation } from "@/hooks/use-can-create-automation";
+import { useAuthSession } from "@/lib/auth-session";
+import { manualTriggerLockReason } from "@/lib/automation-trigger-lock";
 
 const HISTORY_PAGE_SIZE = 20;
 
@@ -34,6 +36,7 @@ export default function AutomationDetailPage({ params }: { params: Promise<{ id:
   // team starts in this entry scope instead.
   const { canCreate: canDuplicate } = useCanCreateAutomation(teamId);
   const { automation, loading } = useAutomation(id);
+  const { data: authSession } = useAuthSession();
   const { environments } = useEnvironments({ ownerTeamId: automation?.ownerTeamId });
   // "Load more" grows the fetch limit rather than paging by offset: the
   // endpoint returns newest-first, so a larger limit re-fetches the head plus
@@ -99,6 +102,9 @@ export default function AutomationDetailPage({ params }: { params: Promise<{ id:
   }
 
   const { canManage, canTrigger } = automation.capabilities;
+  const triggerLockReason = canTrigger
+    ? manualTriggerLockReason(automation, authSession?.user?.id)
+    : null;
 
   return (
     <div className="h-full flex flex-col">
@@ -155,6 +161,8 @@ export default function AutomationDetailPage({ params }: { params: Promise<{ id:
                   variant="outline"
                   size="sm"
                   className="w-full sm:w-auto"
+                  disabled={triggerLockReason !== null}
+                  aria-describedby={triggerLockReason ? "trigger-lock-reason" : undefined}
                   onClick={() => void act(id, "trigger")}
                 >
                   Trigger Now
@@ -212,6 +220,12 @@ export default function AutomationDetailPage({ params }: { params: Promise<{ id:
                 ))}
             </div>
           </div>
+
+          {triggerLockReason && (
+            <p id="trigger-lock-reason" className="mb-6 text-sm text-muted-foreground">
+              {triggerLockReason}
+            </p>
+          )}
 
           {/* Config section */}
           <div className="border border-border-muted rounded-md bg-background p-4 mb-8">

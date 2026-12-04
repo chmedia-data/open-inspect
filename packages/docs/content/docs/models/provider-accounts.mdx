@@ -200,7 +200,9 @@ A pin acts as its owner, the same way a personal MCP server does, so a pinned au
 - Only the owner, signed in as themselves, can pin an account. An administrator editing someone else's automation cannot pin any account to it, their own included; the request fails with `provider_account_owner_only`.
 - While an account is pinned, only the owner can edit the automation. Anyone else, administrators included, gets `automation_owner_locked`, but can still pause, resume, or delete it.
 - The executor cannot change while an account is pinned. The owner switches the provider to API key first.
-- A run that someone else triggers manually runs every provider on its API key, never on the owner's account, just as it runs without the owner's personal MCP servers.
+- Only the owner can trigger a pinned automation manually. A manual run executes as whoever triggers it, and the automation runs on its owner's subscription, so anyone else, administrators included, is refused with `automation_owner_locked` and the message `This automation runs on its owner's <subscription> account, so only its owner can trigger it manually.` This covers the web app's Trigger Now control, which is shown disabled with that reason, `oi automations trigger`, and the MCP server's `trigger_automation`.
+- Scheduled runs, one-shot runs, launch retries, and runs started by a Slack, Linear, GitHub, Sentry, or webhook event execute as the owner, so they keep running on the pinned account whoever sent the event. A Slack reply from anyone but the owner cannot steer the run's session, as described in [Who can prompt a session](#who-can-prompt-a-session).
+- Should a run of a pinned automation ever execute as someone other than the owner, it runs every provider on its API key, never on the owner's account.
 
 ## What account mode does to the sandbox
 

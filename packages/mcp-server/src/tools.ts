@@ -599,7 +599,8 @@ export const TOOLS: ToolDefinition[] = [
       "uses no permission the token was not granted, even where the automation's owner holds " +
       "it. The schedule is untouched — a manual run is an extra run, not a replacement for the " +
       "next scheduled one. Fails with 409 while a run of this automation is already active, " +
-      "and does not queue behind it.",
+      "and does not queue behind it. Fails with 403 automation_owner_locked when the " +
+      "automation is pinned to its owner's subscription account and you are not its owner.",
     inputSchema: { automation_id: automationId },
     run: (client, args) =>
       client.post(`/automations/${encodeURIComponent(args.automation_id)}/trigger`, {}),

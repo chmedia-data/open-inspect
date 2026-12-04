@@ -686,3 +686,58 @@ describe("AutomationsList empty state", () => {
     expect(screen.queryByRole("link", { name: /create automation/i })).not.toBeInTheDocument();
   });
 });
+
+describe("AutomationsList trigger on a pinned automation", () => {
+  const OWNER_ID = "22222222222222222222222222222222";
+  const REASON =
+    "This automation runs on its owner's Claude account, so only its owner can trigger it manually.";
+  const pinned = () =>
+    makeAutomation({
+      userId: OWNER_ID,
+      providerSelections: { anthropic: { mode: "provider_account", accountId: "a".repeat(32) } },
+    });
+
+  function renderAs(viewerUserId: string, onTrigger = vi.fn()) {
+    render(
+      <AutomationsList
+        canCreate
+        automations={[pinned()]}
+        emptyState={{ kind: "no-automations" }}
+        onPause={noop}
+        onResume={noop}
+        onTrigger={onTrigger}
+        onDelete={noop}
+        viewerUserId={viewerUserId}
+      />
+    );
+    return onTrigger;
+  }
+
+  it("disables Trigger for anyone but the owner, with the reason", async () => {
+    const onTrigger = renderAs(CURRENT_USER_ID);
+
+    const trigger = screen.getByRole("button", { name: "Trigger" });
+    expect(trigger).toBeDisabled();
+    expect(trigger).toHaveAccessibleDescription(REASON);
+    expect(trigger.parentElement).toHaveAttribute("title", REASON);
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Actions for Nightly review" }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    expect(await screen.findByRole("menuitem", { name: "Trigger now" })).toHaveAttribute(
+      "data-disabled"
+    );
+    expect(screen.getByText(REASON)).toBeInTheDocument();
+    expect(onTrigger).not.toHaveBeenCalled();
+  });
+
+  it("keeps Trigger enabled for the owner", () => {
+    const onTrigger = renderAs(OWNER_ID);
+
+    const trigger = screen.getByRole("button", { name: "Trigger" });
+    expect(trigger).toBeEnabled();
+    fireEvent.click(trigger);
+    expect(onTrigger).toHaveBeenCalledWith("auto-1");
+  });
+});

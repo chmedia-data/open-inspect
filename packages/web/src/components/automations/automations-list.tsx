@@ -29,6 +29,7 @@ import { useEnvironments } from "@/hooks/use-environments";
 import { formatFutureRelativeTime } from "@/lib/time";
 import { formatAutomationTargetsLabel } from "@/lib/repo-label";
 import { automationNavigation } from "@/lib/automation-navigation";
+import { manualTriggerLockReason } from "@/lib/automation-trigger-lock";
 
 interface AutomationsListProps {
   teamId?: string;
@@ -39,6 +40,8 @@ interface AutomationsListProps {
   onResume: (id: string) => void;
   onTrigger: (id: string) => void;
   onDelete: (id: string) => void;
+  /** The signed-in user, to disable Trigger on another member's pinned automation. */
+  viewerUserId?: string | null;
 }
 
 const GITHUB_EVENT_LABELS: Record<string, string> = Object.fromEntries(
@@ -92,6 +95,7 @@ export function AutomationsList({
   onResume,
   onTrigger,
   onDelete,
+  viewerUserId,
   teamId,
   canCreate,
 }: AutomationsListProps) {
@@ -139,6 +143,9 @@ export function AutomationsList({
       <div className="border border-border-muted rounded-md bg-card divide-y divide-border-muted">
         {automations.map((automation) => {
           const { canManage, canTrigger } = automation.capabilities;
+          const triggerLockReason = canTrigger
+            ? manualTriggerLockReason(automation, viewerUserId)
+            : null;
           return (
             <div
               key={automation.id}
@@ -190,12 +197,21 @@ export function AutomationsList({
                       </Button>
                     ))}
                   {canTrigger && (
-                    <Button variant="ghost" size="xs" onClick={() => onTrigger(automation.id)}>
-                      <span className="flex items-center gap-1">
-                        <BoltIcon className="w-3 h-3" aria-hidden="true" />
-                        Trigger
-                      </span>
-                    </Button>
+                    // A disabled button takes no pointer events, so the wrapper carries the reason.
+                    <span title={triggerLockReason ?? undefined} className="inline-flex">
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        disabled={triggerLockReason !== null}
+                        aria-description={triggerLockReason ?? undefined}
+                        onClick={() => onTrigger(automation.id)}
+                      >
+                        <span className="flex items-center gap-1">
+                          <BoltIcon className="w-3 h-3" aria-hidden="true" />
+                          Trigger
+                        </span>
+                      </Button>
+                    </span>
                   )}
                   {canManage && (
                     <Button
@@ -229,10 +245,18 @@ export function AutomationsList({
                         </DropdownMenuItem>
                       )}
                       {canTrigger && (
-                        <DropdownMenuItem onSelect={() => onTrigger(automation.id)}>
+                        <DropdownMenuItem
+                          disabled={triggerLockReason !== null}
+                          onSelect={() => onTrigger(automation.id)}
+                        >
                           <BoltIcon aria-hidden="true" />
                           Trigger now
                         </DropdownMenuItem>
+                      )}
+                      {triggerLockReason && (
+                        <p className="max-w-64 px-2 py-1.5 text-xs text-muted-foreground">
+                          {triggerLockReason}
+                        </p>
                       )}
                       {canManage && (
                         <DropdownMenuItem

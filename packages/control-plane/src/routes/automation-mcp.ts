@@ -294,3 +294,25 @@ export function automationProviderPinOwnerOnly(
     403
   );
 }
+
+/**
+ * The owner lock on a manual run: a firing triggered by hand executes as the caller, and a pinned
+ * account is its owner's own seat, so only the owner, signed in as themselves, may trigger a pinned
+ * automation. Anyone else is refused rather than run on API keys behind the owner's back. Scheduled
+ * and event firings execute as the owner and are unaffected. Returns the refusal, or null.
+ */
+export async function automationManualTriggerOwnerLock(
+  ctx: RequestContext,
+  automation: AutomationRow
+): Promise<Response | null> {
+  if (actsAsUser(ctx, automation.user_id)) return null;
+  const pinned = await storedSubscriptionPins(ctx, automation);
+  if (pinned.length === 0) return null;
+  return json(
+    {
+      error: `This automation runs on its owner's ${subscriptionAccounts(pinned)}, so only its owner can trigger it manually.`,
+      code: "automation_owner_locked",
+    },
+    403
+  );
+}

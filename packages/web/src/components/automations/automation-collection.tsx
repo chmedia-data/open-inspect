@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { useAutomations } from "@/hooks/use-automations";
 import { useAutomationActions } from "@/hooks/use-automation-actions";
 import { useCanCreateAutomation } from "@/hooks/use-can-create-automation";
+import { useAuthSession } from "@/lib/auth-session";
 import { AutomationsList } from "./automations-list";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
@@ -60,6 +61,7 @@ export function AutomationCollection({
   );
   const { canCreate } = useCanCreateAutomation(teamId);
   const { act, actionError } = useAutomationActions();
+  const { data: authSession } = useAuthSession();
 
   return (
     <>
@@ -93,6 +95,7 @@ export function AutomationCollection({
           onResume={(id) => void act(id, "resume")}
           onTrigger={(id) => void act(id, "trigger")}
           onDelete={(id) => void act(id, "delete")}
+          viewerUserId={authSession?.user?.id}
         />
       ) : null}
       {(hasMore || loadingMore) && !loading && (
