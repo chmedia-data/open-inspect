@@ -360,7 +360,6 @@ describe("route policy table", () => {
       routeFor("GET", "/integration-settings/slack/channels"),
       routeFor("GET", "/sessions/session-1/events"),
       routeFor("GET", "/sessions/session-1/artifacts"),
-      routeFor("POST", "/sessions/session-1/stop"),
       routeFor("GET", "/sessions/session-1/media/artifact-1"),
     ]);
     const granted = routes.filter(
@@ -445,8 +444,10 @@ describe("route policy table", () => {
       kind: "active-user",
       allOf: [{ kind: "session", action: "read" }],
     });
+    // Stopping is interaction: a bot stops only as its actor, never actorless.
     expect(routeFor("POST", "/sessions/session-1/stop")?.authorization).toMatchObject({
-      service: { kind: "actor", actorlessGrants: [{ service: "linear-bot" }] },
+      allOf: [{ kind: "session", action: "lifecycle" }],
+      service: { kind: "actor", actorlessGrants: undefined },
     });
     expect(routeFor("GET", "/sessions/session-1/media/artifact-1")?.authorization).toMatchObject({
       service: { kind: "actor", actorlessGrants: [{ service: "slack-bot" }] },

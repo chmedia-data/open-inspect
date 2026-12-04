@@ -4,7 +4,7 @@ import { SessionIndexStore } from "../../src/db/session-index";
 import { SessionPullRequestStore } from "../../src/db/session-pull-request-store";
 import type { SessionPullRequestRecord } from "../../src/db/session-pull-request-store";
 import { cleanD1Tables } from "./cleanup";
-import { initNamedSessionDO, queryDO, serviceFetch } from "./helpers";
+import { initNamedSessionDO, queryDO, serviceFetch, TEST_BROWSER_USER_ID } from "./helpers";
 
 async function createIndexedSession(sessionName: string) {
   const { stub } = await initNamedSessionDO(sessionName);
@@ -12,6 +12,8 @@ async function createIndexedSession(sessionName: string) {
     id: sessionName,
     ownerTeamId: null,
     visibility: "workspace",
+    // The signed-in browser user owns the session, so it may refresh its PRs.
+    userId: TEST_BROWSER_USER_ID,
     title: null,
     repoOwner: "acme",
     repoName: "web-app",

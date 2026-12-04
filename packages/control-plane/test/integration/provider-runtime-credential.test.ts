@@ -2,8 +2,15 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createExecutionContext, env } from "cloudflare:test";
 import { ProviderCredentialStore } from "../../src/db/provider-account-credentials";
 import { ModelProviderAccountStore } from "../../src/db/model-provider-accounts";
+import { TeamStore } from "../../src/db/teams";
 import { cleanD1Tables } from "./cleanup";
-import { initNamedSession, routeRequest, seedSandboxAuth } from "./helpers";
+import {
+  initNamedSession,
+  PROVIDER_ACCOUNT_OWNER_ID,
+  routeRequest,
+  seedProviderAccountOwner,
+  seedSandboxAuth,
+} from "./helpers";
 
 const ANTHROPIC_ACCOUNT_ID = "a".repeat(32);
 const OPENAI_ACCOUNT_ID = "b".repeat(32);
@@ -12,10 +19,11 @@ const YEAR_MS = 365 * 24 * 60 * 60 * 1000;
 async function seedAnthropicAccount(now: number, expiresAt = now + YEAR_MS) {
   await env.DB.prepare(
     `INSERT INTO model_provider_accounts
-      (id, provider, display_name, external_account_id, status, created_at, updated_at)
-      VALUES (?, 'anthropic', 'Owner Claude', NULL, 'active', ?, ?)`
+      (id, provider, display_name, external_account_id, status, owner_user_id, created_at,
+       updated_at)
+      VALUES (?, 'anthropic', 'Owner Claude', NULL, 'active', ?, ?, ?)`
   )
-    .bind(ANTHROPIC_ACCOUNT_ID, now, now)
+    .bind(ANTHROPIC_ACCOUNT_ID, PROVIDER_ACCOUNT_OWNER_ID, now, now)
     .run();
   await new ProviderCredentialStore(env.DB, env.PROVIDER_ACCOUNTS_ENCRYPTION_KEY!).create({
     providerAccountId: ANTHROPIC_ACCOUNT_ID,
@@ -72,16 +80,17 @@ async function fetchRuntimeCredential(
 describe("stored provider secret delivery", () => {
   beforeEach(async () => {
     await cleanD1Tables();
-    await env.DB.exec(
-      "DELETE FROM model_provider_account_defaults; DELETE FROM model_provider_account_credentials; DELETE FROM model_provider_accounts;"
-    );
+    await seedProviderAccountOwner();
   });
 
   it("delivers the setup token to the bound sandbox", async () => {
     const now = Date.now();
     await seedAnthropicAccount(now);
     const sessionName = `issuance-${now}`;
-    const { stub } = await initNamedSession(sessionName, { providerAuth: anthropicSessionAuth() });
+    const { stub } = await initNamedSession(sessionName, {
+      userId: PROVIDER_ACCOUNT_OWNER_ID,
+      providerAuth: anthropicSessionAuth(),
+    });
     await seedSandboxAuth(stub, { authToken: "sandbox-token", sandboxId: "sandbox-1" });
 
     const response = await fetchRuntimeCredential(sessionName, "sandbox-token", "sandbox-1");
@@ -100,7 +109,10 @@ describe("stored provider secret delivery", () => {
     const now = Date.now();
     await seedAnthropicAccount(now);
     const sessionName = `issuance-access-token-${now}`;
-    const { stub } = await initNamedSession(sessionName, { providerAuth: anthropicSessionAuth() });
+    const { stub } = await initNamedSession(sessionName, {
+      userId: PROVIDER_ACCOUNT_OWNER_ID,
+      providerAuth: anthropicSessionAuth(),
+    });
     await seedSandboxAuth(stub, { authToken: "sandbox-token", sandboxId: "sandbox-1" });
 
     const response = await routeRequest(
@@ -116,11 +128,59 @@ describe("stored provider secret delivery", () => {
     expect(await response.text()).not.toContain("sk-ant-oat01");
   });
 
+  it("refuses a session whose creator does not own the bound account", async () => {
+    const now = Date.now();
+    await seedAnthropicAccount(now);
+    const sessionName = `issuance-not-creators-${now}`;
+    const { stub } = await initNamedSession(sessionName, {
+      userId: "someone-else",
+      providerAuth: anthropicSessionAuth(),
+    });
+    await seedSandboxAuth(stub, { authToken: "sandbox-token", sandboxId: "sandbox-1" });
+
+    const response = await fetchRuntimeCredential(sessionName, "sandbox-token", "sandbox-1");
+
+    expect(response.status).toBe(403);
+    expect(await response.text()).not.toContain("sk-ant-oat01");
+  });
+
+  it("refuses a team automation's session even when its creator owns the bound account", async () => {
+    const now = Date.now();
+    await seedAnthropicAccount(now);
+    const sessionName = `issuance-team-automation-${now}`;
+    const { stub } = await initNamedSession(sessionName, {
+      userId: PROVIDER_ACCOUNT_OWNER_ID,
+      providerAuth: anthropicSessionAuth(),
+    });
+    await seedSandboxAuth(stub, { authToken: "sandbox-token", sandboxId: "sandbox-1" });
+    // A run of this kind predates the rule; the migration removes such runs, so seed it directly.
+    const team = await new TeamStore(env.DB).create({
+      slug: `broker-${now}`,
+      name: "Broker",
+      joinPolicy: "invite_only",
+    });
+    await env.DB.prepare(
+      "UPDATE sessions SET owner_team_id = ?, automation_id = 'automation-team' WHERE id = ?"
+    )
+      .bind(team.id, sessionName)
+      .run();
+
+    const response = await fetchRuntimeCredential(sessionName, "sandbox-token", "sandbox-1");
+
+    expect(response.status).toBe(403);
+    const body = await response.text();
+    expect(body).toContain("runs on API keys only");
+    expect(body).not.toContain("sk-ant-oat01");
+  });
+
   it("refuses a caller that names another sandbox", async () => {
     const now = Date.now();
     await seedAnthropicAccount(now);
     const sessionName = `issuance-wrong-sandbox-${now}`;
-    const { stub } = await initNamedSession(sessionName, { providerAuth: anthropicSessionAuth() });
+    const { stub } = await initNamedSession(sessionName, {
+      userId: PROVIDER_ACCOUNT_OWNER_ID,
+      providerAuth: anthropicSessionAuth(),
+    });
     await seedSandboxAuth(stub, { authToken: "sandbox-token", sandboxId: "sandbox-1" });
 
     const response = await fetchRuntimeCredential(sessionName, "sandbox-token", "sandbox-other");
@@ -143,13 +203,15 @@ describe("stored provider secret delivery", () => {
     const now = Date.now();
     await env.DB.prepare(
       `INSERT INTO model_provider_accounts
-        (id, provider, display_name, external_account_id, status, created_at, updated_at)
-        VALUES (?, 'openai', 'OpenAI', 'acct', 'active', ?, ?)`
+        (id, provider, display_name, external_account_id, status, owner_user_id, created_at,
+         updated_at)
+        VALUES (?, 'openai', 'OpenAI', 'acct', 'active', ?, ?, ?)`
     )
-      .bind(OPENAI_ACCOUNT_ID, now, now)
+      .bind(OPENAI_ACCOUNT_ID, PROVIDER_ACCOUNT_OWNER_ID, now, now)
       .run();
     const sessionName = `issuance-openai-${now}`;
     const { stub } = await initNamedSession(sessionName, {
+      userId: PROVIDER_ACCOUNT_OWNER_ID,
       providerAuth: [
         {
           provider: "openai",
@@ -176,7 +238,10 @@ describe("stored provider secret delivery", () => {
     const now = Date.now();
     await seedAnthropicAccount(now, now + 60_000);
     const sessionName = `issuance-expired-${now}`;
-    const { stub } = await initNamedSession(sessionName, { providerAuth: anthropicSessionAuth() });
+    const { stub } = await initNamedSession(sessionName, {
+      userId: PROVIDER_ACCOUNT_OWNER_ID,
+      providerAuth: anthropicSessionAuth(),
+    });
     await seedSandboxAuth(stub, { authToken: "sandbox-token", sandboxId: "sandbox-1" });
 
     const response = await fetchRuntimeCredential(sessionName, "sandbox-token", "sandbox-1");
@@ -207,7 +272,10 @@ describe("stored provider secret delivery", () => {
     const now = Date.now();
     await seedAnthropicAccount(now);
     const sessionName = `issuance-disable-${now}`;
-    const { stub } = await initNamedSession(sessionName, { providerAuth: anthropicSessionAuth() });
+    const { stub } = await initNamedSession(sessionName, {
+      userId: PROVIDER_ACCOUNT_OWNER_ID,
+      providerAuth: anthropicSessionAuth(),
+    });
     await seedSandboxAuth(stub, { authToken: "sandbox-token", sandboxId: "sandbox-1" });
     expect((await fetchRuntimeCredential(sessionName, "sandbox-token", "sandbox-1")).status).toBe(
       200

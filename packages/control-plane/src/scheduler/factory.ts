@@ -137,8 +137,8 @@ export function createScheduler(
     resolveTarget: (automation, run) =>
       resolveAutomationSessionTarget(env, run, createRequestContext(automation, run), log),
     grants: new TeamRepositoryGrantStore(db),
-    resolveProviderAuth: (automationId, harness) =>
-      resolveAutomationProviderAuth(db, automationId, harness),
+    resolveProviderAuth: (automation, harness, executionUserId) =>
+      resolveAutomationProviderAuth(db, automation, harness, executionUserId),
     validateHarness: (input, modes) => validateHarnessExecution(db, input, modes),
   });
   const attribution = new AutomationAttributionService({ users, scmProvider, db, env, log });

@@ -27,6 +27,7 @@ import { SandboxExecutionEventHandler } from "./sandbox-events/execution.handler
 import type { SessionStatusService } from "./session-status-service";
 import type { GitHubAutofixSessionCommand } from "@open-inspect/shared";
 import { McpError } from "../mcp/errors";
+import type { AutofixAuthorAdmission, AutofixFeedbackAuthor } from "./user-env-resolver";
 
 function createParticipant(overrides: Partial<ParticipantRow> = {}): ParticipantRow {
   return {
@@ -274,6 +275,15 @@ function buildQueue(
   const getProviderAuthenticationError = vi.fn(
     async (_model: string, _canonicalUserId?: string | null) => null as string | null
   );
+  const getPromptAuthorRefusal = vi.fn(
+    async (_authorUserId: string | null) => null as string | null
+  );
+  const admitAutofixAuthor = vi.fn(
+    async (_author: AutofixFeedbackAuthor): Promise<AutofixAuthorAdmission> => ({
+      kind: "admitted",
+      ownerUserId: "owner-1",
+    })
+  );
 
   const alarmScheduler = createEarliestAlarmScheduler(
     { getAlarm, setAlarm, deleteAlarm: vi.fn(async () => {}) },
@@ -325,7 +335,9 @@ function buildQueue(
     getSandboxPromptBlockReason,
     DEFAULT_MODEL,
     prepareManagedMcp,
-    reportManagedMcpWarnings
+    reportManagedMcpWarnings,
+    getPromptAuthorRefusal,
+    admitAutofixAuthor
   );
 
   return {
@@ -345,6 +357,8 @@ function buildQueue(
     alarmDeadlines,
     callbackService,
     getProviderAuthenticationError,
+    getPromptAuthorRefusal,
+    admitAutofixAuthor,
     projectTerminalMessage,
     log,
     setExecutionTimeoutMs(value: number) {
@@ -573,6 +587,145 @@ describe("SessionMessageQueue", () => {
     expect(h.participantService.create).not.toHaveBeenCalled();
     expect(h.repository.createMessageWithAttachments).not.toHaveBeenCalled();
     expect(h.sessionStatus.transition).not.toHaveBeenCalled();
+  });
+
+  describe("prompts are the session owner's", () => {
+    const refusal = "Only Ada can steer this session. Start your own.";
+
+    it("refuses a non-owner's websocket prompt and says why", async () => {
+      const h = buildQueue();
+      h.getPromptAuthorRefusal.mockResolvedValue(refusal);
+      const ws = {} as WebSocket;
+
+      await h.queue.handlePromptMessage(ws, createClientInfo({ userId: "user-b" }), {
+        content: "Continue",
+        clientRequestId: "request-1",
+      });
+
+      expect(h.getPromptAuthorRefusal).toHaveBeenCalledWith("user-b");
+      expect(h.wsManager.send).toHaveBeenCalledWith(ws, {
+        type: "error",
+        code: "not_session_owner",
+        message: refusal,
+        clientRequestId: "request-1",
+      });
+      expect(h.participantService.create).not.toHaveBeenCalled();
+      expect(h.repository.createMessageWithAttachments).not.toHaveBeenCalled();
+    });
+
+    it("refuses an API prompt from anyone but the owner, before any participant changes", async () => {
+      const h = buildQueue();
+      h.getPromptAuthorRefusal.mockResolvedValue(refusal);
+      h.participantService.getByUserId.mockReturnValue(null as unknown as ParticipantRow);
+
+      await expect(
+        h.queue.enqueuePromptFromApi({
+          content: "Continue",
+          authorId: "slack:U2",
+          canonicalUserId: "user-b",
+          source: "slack",
+        })
+      ).rejects.toMatchObject({ name: "SessionOwnerOnlyError", message: refusal });
+
+      expect(h.getPromptAuthorRefusal).toHaveBeenCalledWith("user-b");
+      expect(h.participantService.create).not.toHaveBeenCalled();
+      expect(h.repository.createMessageWithAttachments).not.toHaveBeenCalled();
+    });
+
+    it("judges an unidentified API author as no one", async () => {
+      const h = buildQueue();
+      h.getPromptAuthorRefusal.mockResolvedValue(refusal);
+
+      await expect(
+        h.queue.enqueuePromptFromApi({ content: "Continue", authorId: "anonymous", source: "web" })
+      ).rejects.toMatchObject({ name: "SessionOwnerOnlyError" });
+      expect(h.getPromptAuthorRefusal).toHaveBeenCalledWith(null);
+    });
+
+    it("admits the owner's prompts", async () => {
+      const h = buildQueue();
+      const ws = {} as WebSocket;
+
+      await h.queue.handlePromptMessage(ws, createClientInfo({ userId: "user-a" }), {
+        content: "Continue",
+        clientRequestId: "request-1",
+      });
+      await h.queue.enqueuePromptFromApi({
+        content: "Continue",
+        authorId: "user-a",
+        canonicalUserId: "user-a",
+        source: "web",
+      });
+
+      expect(h.getPromptAuthorRefusal.mock.calls).toEqual([["user-a"], ["user-a"]]);
+      expect(h.repository.createMessageWithAttachments).toHaveBeenCalledTimes(2);
+    });
+
+    const autofixCommand = {
+      type: "enqueue_feedback" as const,
+      feedbackKey: "github:review:1",
+      pullRequest: { repositoryId: "99", number: 42, artifactId: "artifact-1" },
+      prompt: "Address the feedback.",
+      author: { id: "7", login: "alice" },
+      origin: {
+        kind: "pr_comment" as const,
+        authorType: "human" as const,
+        feedbackUrl: "https://github.com/acme/widgets/pull/42#issuecomment-1",
+      },
+      attemptLimit: 10,
+    };
+
+    it("rejects review feedback the session refuses, and queues nothing", async () => {
+      const h = buildQueue();
+      h.admitAutofixAuthor.mockResolvedValue({ kind: "refused" });
+
+      await expect(h.queue.enqueueAutofix(autofixCommand)).resolves.toEqual({
+        kind: "rejected",
+        reason: "not_session_owner",
+      });
+
+      expect(h.admitAutofixAuthor).toHaveBeenCalledWith({
+        githubUserId: "7",
+        login: "alice",
+        authorType: "human",
+      });
+      expect(h.repository.admitAutofixMessage).not.toHaveBeenCalled();
+    });
+
+    it("admits feedback as the session owner's turn, never as their own prompt", async () => {
+      const h = buildQueue();
+
+      const outcome = await h.queue.enqueueAutofix(autofixCommand);
+
+      expect(outcome).not.toEqual(expect.objectContaining({ reason: "not_session_owner" }));
+      expect(h.repository.admitAutofixMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.objectContaining({
+            admittedCanonicalUserId: "owner-1",
+            authorCanonicalUserId: null,
+          }),
+        })
+      );
+    });
+
+    it("passes a review's bot author through for the session to judge", async () => {
+      const h = buildQueue();
+      await h.queue.enqueueAutofix({
+        ...autofixCommand,
+        author: { id: "41898282", login: "open-inspect[bot]" },
+        origin: {
+          kind: "review",
+          authorType: "bot",
+          feedbackUrl: "https://github.com/acme/widgets/pull/42#pullrequestreview-1",
+        },
+      });
+
+      expect(h.admitAutofixAuthor).toHaveBeenCalledWith({
+        githubUserId: "41898282",
+        login: "open-inspect[bot]",
+        authorType: "bot",
+      });
+    });
   });
 
   it("rechecks the safety hold after asynchronous prompt fingerprinting", async () => {

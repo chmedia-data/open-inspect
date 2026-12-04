@@ -7,6 +7,7 @@ import {
   type KeyboardShortcutPreferences,
 } from "@open-inspect/shared/types/keyboard-shortcuts";
 import type { TeamResponse } from "@/hooks/use-teams";
+import type { ModelProviderAccountListItem } from "@open-inspect/shared/types/provider-accounts";
 import type { TeamRole } from "@open-inspect/shared/types/teams";
 
 expect.extend(matchers);
@@ -64,20 +65,7 @@ const mocks = vi.hoisted(() => {
       category: string;
       models: Array<{ id: string; name: string; description: string }>;
     }>,
-    providerAccountsValue: [] as Array<{
-      id: string;
-      provider: "openai" | "xai" | "anthropic";
-      displayName: string;
-      externalAccountId: string | null;
-      status: "active";
-      createdBy: null;
-      updatedBy: null;
-      lastVerifiedAt: null;
-      lastUsedAt: null;
-      createdAt: number;
-      updatedAt: number;
-      archivedAt: null;
-    }>,
+    providerAccountsValue: [] as ModelProviderAccountListItem[],
     providerAccountsLoadingValue: false,
     skillPreview: {
       skills: [

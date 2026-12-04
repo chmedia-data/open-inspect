@@ -30,6 +30,7 @@ async function seedAccount(
     provider: "openai",
     displayName: "Atomic account",
     externalAccountId: `acct-${id}`,
+    ownerUserId: "user-1",
     status,
     now: NOW,
   });

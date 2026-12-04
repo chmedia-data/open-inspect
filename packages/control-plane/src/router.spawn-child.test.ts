@@ -52,6 +52,14 @@ vi.mock("./db/user-store", () => ({
 
 vi.mock("./session/integration-settings-resolution", () => integrationSettingsMocks);
 
+const providerAuthMocks = vi.hoisted(() => ({
+  reconcileInheritedProviderAuth: vi.fn(async (_db: unknown, inherited: unknown) => inherited),
+}));
+vi.mock("./session/provider-account-resolution", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  reconcileInheritedProviderAuth: providerAuthMocks.reconcileInheritedProviderAuth,
+}));
+
 vi.mock("./routes/shared", async (importOriginal) => {
   const actual = await importOriginal<typeof SharedRoutes>();
   return { ...actual, resolveRepoOrError: vi.fn() };
@@ -119,16 +127,19 @@ describe("handleSpawnChild prompt enqueue handling", () => {
   };
 
   const makeStore = (
-    parentUserId: string | null = null,
+    parentUserId: string | null = "canonical-user-123",
     context: typeof spawnContext = spawnContext,
     environmentId: string | null = "env_parent",
     ownerTeamId: string | null = null,
-    visibility: SessionVisibility = "workspace"
+    visibility: SessionVisibility = "workspace",
+    automationId: string | null = null
   ) => ({
     get: vi.fn().mockResolvedValue({
       id: parentId,
       userId: parentUserId,
       ownerTeamId,
+      automationId,
+      providerAccountBound: false,
       visibility,
       repoOwner: context.repoOwner,
       repoName: context.repoName,
@@ -157,8 +168,49 @@ describe("handleSpawnChild prompt enqueue handling", () => {
     integrationSettingsMocks.resolveCodeServerEnabled.mockResolvedValue(false);
     integrationSettingsMocks.resolveVncEnabled.mockResolvedValue(false);
     integrationSettingsMocks.resolveSandboxSettings.mockResolvedValue({});
+    providerAuthMocks.reconcileInheritedProviderAuth.mockImplementation(
+      async (_db: unknown, inherited: unknown) => inherited
+    );
   });
   afterEach(() => vi.restoreAllMocks());
+
+  it("re-resolves a binding the child's creator does not own and marks only kept ones inherited", async () => {
+    const store = makeStore();
+    vi.mocked(SessionIndexStore).mockImplementation(function () {
+      return store as never;
+    });
+    const replacement = {
+      provider: "openai" as const,
+      authMode: "api_key" as const,
+      selectionSource: "api_key_fallback",
+    };
+    providerAuthMocks.reconcileInheritedProviderAuth.mockImplementation(
+      async (_db: unknown, inherited: unknown) => [
+        replacement,
+        (inherited as typeof parentProviderAuth)[1],
+      ]
+    );
+    const { env } = makeSuccessfulEnv(spawnContext);
+
+    const response = await makeRequest(env);
+
+    expect(response.status).toBe(201);
+    expect(providerAuthMocks.reconcileInheritedProviderAuth).toHaveBeenCalledWith(
+      expect.anything(),
+      parentProviderAuth,
+      expect.objectContaining({
+        userId: "canonical-user-123",
+        unattended: true,
+        harness: "opencode",
+        useDefaults: true,
+      })
+    );
+    expect(store.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerAuth: [replacement, { ...parentProviderAuth[1], inheritedFromSessionId: parentId }],
+      })
+    );
+  });
 
   it("copies the exact parent provider auth snapshot with immediate inheritance", async () => {
     const store = makeStore();
@@ -278,7 +330,7 @@ describe("handleSpawnChild prompt enqueue handling", () => {
   }
 
   it("rejects a repository-backed child when the actor cannot use repositories", async () => {
-    const store = makeStore(null, spawnContext, null, "team_alpha");
+    const store = makeStore("canonical-user-123", spawnContext, null, "team_alpha");
     vi.mocked(SessionIndexStore).mockImplementation(function () {
       return store as never;
     });
@@ -301,7 +353,7 @@ describe("handleSpawnChild prompt enqueue handling", () => {
   });
 
   it("rejects an environment-backed child when the actor cannot use environments", async () => {
-    const store = makeStore(null, spawnContext, "env_parent", "team_alpha");
+    const store = makeStore("canonical-user-123", spawnContext, "env_parent", "team_alpha");
     vi.mocked(SessionIndexStore).mockImplementation(function () {
       return store as never;
     });
@@ -458,6 +510,7 @@ describe("handleSpawnChild prompt enqueue handling", () => {
   );
 
   it("uses the active author's membership and ownership rather than the parent owner's", async () => {
+    // A team-owned automation's run, so a member of its team may steer it, not only its executor.
     const context = {
       ...spawnContext,
       promptAuthor: {
@@ -466,7 +519,14 @@ describe("handleSpawnChild prompt enqueue handling", () => {
         canonicalUserId: "canonical-author-2",
       },
     };
-    const store = makeStore("former-owner", context, null, "team_alpha");
+    const store = makeStore(
+      "former-owner",
+      context,
+      null,
+      "team_alpha",
+      "workspace",
+      "automation-team"
+    );
     vi.mocked(SessionIndexStore).mockImplementation(function () {
       return store as never;
     });
@@ -655,7 +715,7 @@ describe("handleSpawnChild prompt enqueue handling", () => {
       // The spawning prompt was queued before its author was linked to an account.
       promptAccountUserId: null,
     };
-    const store = makeStore("canonical-user-1", activeAuthorContext as never);
+    const store = makeStore("canonical-user-123", activeAuthorContext as never);
     vi.mocked(SessionIndexStore).mockImplementation(function () {
       return store as never;
     });

@@ -44,10 +44,11 @@ What this does not cover:
 - The pinned boot context reaches every prompt and sits in the sandbox's files, where anyone with
   terminal access can read it.
 - Changing the preference cannot erase text already supplied to an agent.
-- Sandbox access is trusted like the session's other credentials. Anyone who can open the terminal,
-  editor or desktop can do what the agent can there, so while the owner's prompts run they can
-  search and read the owner's personal memories and save personal facts, and the read audit names
-  the owner as the prompt author.
+- Sandbox access is trusted like the session's other credentials. Only the session's owner can open
+  the terminal, editor or desktop (on a team-owned automation's run, any member of its team), and
+  whoever does can do what the agent can there, so while the owner's prompts run they can search and
+  read the owner's personal memories and save personal facts, and the read audit names the owner as
+  the prompt author.
 
 Prompts queued before these rules carry no recorded account and count as someone else's, so a
 session prompted earlier keeps its pinned context but no longer reads personal memory live or

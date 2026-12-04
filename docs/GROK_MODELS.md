@@ -23,7 +23,7 @@ The **xAI / SuperGrok** group is disabled by default. An administrator must enab
 ### Step 1: Connect SuperGrok
 
 1. Open **Settings > Provider Accounts**.
-2. Choose **Add account > SuperGrok**.
+2. Choose Connect > SuperGrok.
 3. Open the xAI device authorization page and approve access with the displayed code.
 4. Keep the dialog open until Open-Inspect confirms the connection.
 
@@ -31,19 +31,20 @@ Open-Inspect creates the account as **SuperGrok account** by default. Use **Rena
 you need to distinguish multiple subscriptions.
 
 The refresh token is returned directly to the control plane and encrypted there. It is never shown
-in the browser or copied through the sandbox. Provider accounts are installation-wide and available
-to every admitted user in the deployment.
+in the browser or copied through the sandbox. Provider accounts are personal: the account belongs to
+the member who connected it, and only that member can run sessions on it.
 
 ### Step 2: Configure Defaults
 
-Choose an xAI **Default account** in **Settings > Provider Accounts**. Set **Unattended mode** to
-**Use default account** for Slack, GitHub, Linear, and unpinned automation runs to use SuperGrok, or
-choose **Use API key** to retain the metered API-key path for unattended launches.
+Each member chooses their own xAI Default account under Your defaults in **Settings > Provider
+Accounts** (the first account you connect becomes it). Set Bot sessions to Use my default account
+for the Slack, GitHub, and Linear sessions you trigger to use your SuperGrok subscription, or Use
+the API key to retain the metered API-key path for them. Automations never use defaults.
 
 Defaults affect newly created sessions only. Existing sessions keep their pinned provider-account,
-API-key, or `legacy_scoped_oauth` mode. When a new session has no explicit selection or xAI default,
-it also persists `legacy_scoped_oauth`: a resolved legacy refresh token uses the managed broker,
-while its absence leaves `XAI_API_KEY` available as the compatibility fallback.
+API-key, or `legacy_scoped_oauth` mode. When a new session has no explicit selection and its creator
+has no xAI default, it also persists `legacy_scoped_oauth`: a resolved legacy refresh token uses the
+managed broker, while its absence leaves `XAI_API_KEY` available as the compatibility fallback.
 
 ### Step 3: Enable and Select Grok
 
@@ -51,11 +52,12 @@ while its absence leaves `XAI_API_KEY` available as the compatibility fallback.
 2. Enable **Grok 4.7**, **Grok 4.6**, **Grok 4.5**, or **Grok Build 0.1** under **xAI / SuperGrok**.
 3. Create a new session.
 4. Select the enabled Grok model and desired reasoning effort.
-5. Use **xAI authentication** to follow provider policy, select a specific account, or choose **Use
-   API key**.
+5. Use **xAI authentication** to follow your default, select one of your own accounts, or choose No
+   account for API-key mode.
 
-Automation editors expose xAI authentication independently of the configured model. Leave it on
-**Use defaults when each run starts**, or pin a specific account or API-key mode for future runs.
+Automation editors expose xAI authentication independently of the configured model. Leave it on Not
+pinned: API key, or, on an automation you own personally, pin one of your own accounts for future
+runs. Team-owned automations run on API keys only.
 
 ---
 
@@ -98,10 +100,11 @@ Before production rollout, run a staging session with an eligible SuperGrok acco
 - Sandbox environment inspection reveals neither the refresh token nor `XAI_API_KEY` in account
   mode.
 
-Legacy scoped OAuth continues to work alongside provider accounts. Set an xAI default when new
-sessions should use the connected account; existing sessions keep their pinned authentication. The
-settings page lists legacy key locations so operators can remove them after legacy-bound sessions
-are no longer needed. See [Using OpenAI Models](OPENAI_MODELS.md#deployment-and-coexistence).
+Legacy scoped OAuth continues to work alongside provider accounts. Set your own xAI default when
+your new sessions should use your connected account; existing sessions keep their pinned
+authentication. The settings page lists legacy key locations so operators can remove them after
+legacy-bound sessions are no longer needed. See
+[Using OpenAI Models](OPENAI_MODELS.md#deployment-and-coexistence).
 
 ---
 

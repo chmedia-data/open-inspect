@@ -184,6 +184,8 @@ Open-Inspect includes four built-in roles.
 | Transfer workspace ownership                      |  Yes  |      No       |   No   |   No   |
 | View analytics                                    |  Yes  |      Yes      |  Yes   |  Yes   |
 | View provider accounts                            |  Yes  |      Yes      |  Yes   |   No   |
+| Connect and use your own provider accounts        |  Yes  |      Yes      |  Yes   |   No   |
+| Disable or archive others' provider accounts      |  Yes  |      Yes      |   No   |   No   |
 | View image-build history                          |  Yes  |      Yes      |  Yes   |  Yes   |
 | Manage personal skill profiles                    |  Yes  |      Yes      |  Yes   |   No   |
 
@@ -200,10 +202,11 @@ cannot accidentally lose all ownership.
 ### Administrator
 
 Administrators can operate the workspace day to day. They can manage members, permitted sessions,
-automations, repositories, environments, provider accounts, integrations, secrets, and the
-[personal access token](#personal-access-tokens) policy. They cannot access another person's private
-session unless added as a collaborator. They cannot transfer ownership, change who holds the Owner
-role, or suspend and restore an Owner.
+automations, repositories, environments, integrations, secrets, and the
+[personal access token](#personal-access-tokens) policy. Provider accounts are personal: an
+Administrator can see, disable, enable, and archive every member's account but can run sessions only
+on their own. They cannot access another person's private session unless added as a collaborator.
+They cannot transfer ownership, change who holds the Owner role, or suspend and restore an Owner.
 
 ### Member
 
@@ -257,19 +260,24 @@ team-visible, workspace-visible, or explicitly private.
 
 All rows also require session read permission.
 
+- **Interaction is the session owner's, in every mode.** Prompting, sandbox access, and lifecycle
+  actions (stop, archive, rename, retry) are allowed only to the session's creator, or on a run of a
+  team-owned automation to any current member of the owning team. Everyone else who can read the
+  session, Administrators, Owners, and collaborators included, reads it only and is refused with
+  `reason_code: "not_session_owner"` and a message naming the owner. Deletion, visibility, and
+  collaborator management keep their own rules.
 - **Private sessions are enforced in every mode.** An Owner's break-glass read is audited, does not
-  list the session, and does not grant prompt or sandbox access unless the Owner becomes a
-  collaborator. With the relevant permissions, the Owner can still manage the session's lifecycle,
-  deletion, collaborators, and visibility (with owning-team membership if it is team-owned).
-  Administrators have no break-glass exception, and actorless bot services cannot read private
-  sessions.
+  list the session, and does not grant prompt, sandbox, or lifecycle access. With the relevant
+  permissions, the Owner can still delete the session and manage its collaborators and visibility
+  (with owning-team membership if it is team-owned). Administrators have no break-glass exception,
+  and actorless bot services cannot read private sessions.
 - **Team-owned sessions require current team membership for every non-read action** in every mode,
   including for session owners, team leads, Owners, and Administrators. Visibility grants reads
   only. The one exception is a collaborator removing themselves, which needs only read access.
-- **Collaborators** are a private-session access grant, not a team membership or role change. Only
-  the session owner or a workspace Owner can add or remove other collaborators. On a team-owned
-  session, collaborators must be current team members (others are rejected with `not_team_member`),
-  and leaving the team ends their access.
+- **Collaborators** are a private-session read grant, not a team membership or role change. Only the
+  session owner or a workspace Owner can add or remove other collaborators. On a team-owned session,
+  collaborators must be current team members (others are rejected with `not_team_member`), and
+  leaving the team ends their access.
 - **Session owners and participants differ.** A session's owner is its creator, not its team, and
   can read it even when private (with session read permission). Runtime participants and the
   **Mine** filter are attribution and discovery only; they do not grant or limit access.

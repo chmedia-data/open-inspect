@@ -40,7 +40,8 @@ export function SessionAccessSelector({
       value: "private",
       label: "Private",
       Icon: LockIcon,
-      description: "Session owner and added collaborators; workspace owners have audited access",
+      description:
+        "Session owner, and collaborators who can read it; workspace owners have audited access",
     },
     {
       value: "team",

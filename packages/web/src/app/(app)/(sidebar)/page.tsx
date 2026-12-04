@@ -55,8 +55,8 @@ import type { SessionTargetRequestFields } from "@/lib/session-target";
 import type { PromptSkillSuggestionSource } from "@/lib/prompt-skill-completion";
 import type {
   ModelProviderSelections,
-  ModelProviderAccount,
   ModelProviderAccountDefault,
+  ModelProviderAccountListItem,
   ProviderAuthSelection,
   SubscriptionProviderId,
 } from "@open-inspect/shared/types/provider-accounts";
@@ -451,7 +451,10 @@ function HomeContent({
     provider: SubscriptionProviderId,
     selection: ProviderAuthSelection | undefined
   ) => void;
-  providerAccounts: { accounts: ModelProviderAccount[]; defaults: ModelProviderAccountDefault[] };
+  providerAccounts: {
+    accounts: ModelProviderAccountListItem[];
+    defaults: ModelProviderAccountDefault[];
+  };
 }) {
   const { isOpen } = useSidebarContext();
   const { shortcuts, labels } = useKeyboardShortcuts();

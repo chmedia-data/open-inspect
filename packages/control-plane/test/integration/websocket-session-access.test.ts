@@ -456,9 +456,13 @@ describe("session WebSocket D1 access", () => {
   );
 
   it.each(["off", "shadow", "on"] as const)(
-    "requires current membership to prompt or type in a workspace-visible team session in %s mode",
+    "requires current membership to prompt or type in a workspace-visible team automation run in %s mode",
     async (mode) => {
       const { name, stub, team } = await scopedSession("workspace", mode);
+      // A team-owned automation's run, which any current member of its team may steer.
+      await env.DB.prepare("UPDATE sessions SET automation_id = 'automation-team' WHERE id = ?")
+        .bind(name)
+        .run();
       const userId = `workspace-nonmember-${crypto.randomUUID()}`;
       const { token, participantId } = await issueClientWsToken(name, {
         userId,
@@ -684,7 +688,7 @@ describe("session WebSocket D1 access", () => {
     await expect(closed).resolves.toBe(4010);
   });
 
-  it("audits each Owner break-glass subscribe but not the session owner or a collaborator", async () => {
+  it("audits each Owner break-glass subscribe, refuses them every interaction, and audits neither owner nor collaborator", async () => {
     const { name, stub, team } = await scopedSession("private", "on");
     await env.DB.prepare("UPDATE sessions SET visibility = 'workspace' WHERE id = ?")
       .bind(name)
@@ -728,22 +732,20 @@ describe("session WebSocket D1 access", () => {
       });
     }
 
+    // Break-glass reads; interaction, stop included, stays the owner's.
+    const ownerOnly = {
+      code: "not_session_owner",
+      message: "Only the person who started this session can steer it. Start your own.",
+    };
     const ws = sockets[1];
-    const denied = collectMessages(ws, {
-      until: (message) =>
-        message.type === "error" && message.message === "Access denied: not_collaborator",
-    });
+    const denied = collectMessages(ws, { until: (message) => message.type === "error" });
     ws.send(JSON.stringify({ type: "prompt", content: "not allowed", clientRequestId: "private" }));
-    expect((await denied).find((message) => message.type === "error")).toMatchObject({
-      code: "PERMISSION_REQUIRED",
-      message: "Access denied: not_collaborator",
-    });
+    expect((await denied).find((message) => message.type === "error")).toMatchObject(ownerOnly);
     const deniedTyping = collectMessages(ws, { until: (message) => message.type === "error" });
     ws.send(JSON.stringify({ type: "typing" }));
-    expect((await deniedTyping).find((message) => message.type === "error")).toMatchObject({
-      code: "PERMISSION_REQUIRED",
-      message: "Access denied: not_collaborator",
-    });
+    expect((await deniedTyping).find((message) => message.type === "error")).toMatchObject(
+      ownerOnly
+    );
 
     const [participant] = await queryDO<{ id: string }>(
       stub,
@@ -758,17 +760,15 @@ describe("session WebSocket D1 access", () => {
       createdAt: Date.now() - 1000,
       startedAt: Date.now() - 500,
     });
-    const stopped = collectMessages(ws, {
-      until: (message) => message.type === "processing_status",
-    });
+    const deniedStop = collectMessages(ws, { until: (message) => message.type === "error" });
     ws.send(JSON.stringify({ type: "stop" }));
-    expect((await stopped).some((message) => message.type === "processing_status")).toBe(true);
+    expect((await deniedStop).find((message) => message.type === "error")).toMatchObject(ownerOnly);
     expect(
       await queryDO<{ status: string }>(
         stub,
         "SELECT status FROM messages WHERE id = 'private-stop-message'"
       )
-    ).toMatchObject([{ status: "failed" }]);
+    ).toMatchObject([{ status: "processing" }]);
 
     for (const userId of ["user-1", crypto.randomUUID().replaceAll("-", "")]) {
       const { token: ownToken } = await issueClientWsToken(name, {

@@ -1,6 +1,8 @@
 import {
+  SESSION_OWNER_ONLY_REASON,
   checkSessionAccess,
   sessionCapabilities,
+  sessionInteractionDenial,
   type AccessDenialReason,
   type SessionAccessRow,
   type SessionAction,
@@ -11,11 +13,13 @@ import type { PermissionId } from "@open-inspect/shared/rbac";
 import type { TeamRole } from "@open-inspect/shared/types/teams";
 import { SessionCollaboratorStore } from "../db/session-collaborators";
 import { SessionIndexStore } from "../db/session-index";
+import { sessionAccessFields } from "./session-access-fields";
 import { TeamMembershipStore } from "../db/team-memberships";
 import type { RequestContext } from "../http/request-context";
 import type { Env } from "../types";
 import { auditPrivateSessionBreakGlass } from "./request-audit";
 import { slackPostGate } from "./slack-post-gate";
+import { sessionOwnerOnlyRefusalMessage } from "./session-owner-only";
 import {
   legacyPermissionForAction,
   parseTeamsEnforcementMode,
@@ -57,10 +61,12 @@ export function effectiveSessionCapabilities(
   if (viewer.kind !== "user" || resolverDecides(mode, row, "read")) {
     return capabilities;
   }
+  // The legacy path checks the permission only; interaction stays the owner's in every mode.
   const has = (action: SessionAction, resolved: boolean) =>
     resolverDecides(mode, row, action)
       ? resolved
-      : viewer.permissions.includes(legacyPermissionForAction(action));
+      : viewer.permissions.includes(legacyPermissionForAction(action)) &&
+        !sessionInteractionDenial(viewer, row, action);
   return {
     ...capabilities,
     canRead: has("read", capabilities.canRead),
@@ -73,10 +79,13 @@ export function effectiveSessionCapabilities(
 
 export type SessionAdmissionOutcome =
   | { kind: "not_found" }
-  | { kind: "action_denied"; reason: AccessDenialReason }
+  | { kind: "action_denied"; reason: AccessDenialReason; message?: string }
   | { kind: "allowed"; legacyPermission: PermissionId | null };
 
-/** Resolve one D1 session; a null slot is used by body-ID batches, not item routes. */
+/**
+ * Resolve one D1 session; a null slot is used by body-ID batches, not item routes. An owner-only
+ * denial carries the message to show the person refused.
+ */
 export async function evaluateSessionAdmission(
   ctx: RequestContext,
   env: Env,
@@ -97,7 +106,11 @@ export async function evaluateSessionAdmission(
       slackPostGate(row, ctx.serviceTeamId ? { teamId: ctx.serviceTeamId } : null))
   ) {
     const admission = {
-      row: { ...row, ownerUserId: row.userId ?? null, collaboratorIds: [] },
+      row: {
+        ...row,
+        ...sessionAccessFields(row),
+        collaboratorIds: [],
+      },
       viewer: viewerFromContext(ctx, new Map()),
     };
     if (slot === "session") ctx.sessionAdmission = admission;
@@ -105,7 +118,31 @@ export async function evaluateSessionAdmission(
     return { kind: "not_found" };
   }
 
+  const ownerOnly = async (accessRow: SessionAccessRow): Promise<SessionAdmissionOutcome> => ({
+    kind: "action_denied",
+    reason: SESSION_OWNER_ONLY_REASON,
+    message: await sessionOwnerOnlyRefusalMessage(ctx.db, accessRow),
+  });
+  // Interaction is the owner's alone whatever legacy permission the viewer holds. A route slot
+  // reports a missing permission first, as the route's `permission_required`; a body-ID batch or
+  // internal caller (slot null) checks no legacy permission afterwards, so it applies the owner
+  // rule regardless.
+  const legacyOwnerGate = (viewer: SessionViewer, accessRow: SessionAccessRow) =>
+    viewer.kind === "user" &&
+    (slot === null || viewer.permissions.includes(legacyPermissionForAction(action))) &&
+    sessionInteractionDenial(viewer, accessRow, action) !== null;
+
   if (mode === "off" && !resolverDecides(mode, row, action)) {
+    // Off mode skips the resolver, but interaction is still the owner's alone. A team-owned
+    // automation's run never takes this path: its non-read actions always use the resolver.
+    const accessRow = {
+      ...row,
+      ...sessionAccessFields(row),
+      collaboratorIds: [],
+    };
+    if (ctx.authorization && legacyOwnerGate(viewerFromContext(ctx, new Map()), accessRow)) {
+      return ownerOnly(accessRow);
+    }
     return { kind: "allowed", legacyPermission: legacyPermissionForAction(action) };
   }
 
@@ -118,7 +155,7 @@ export async function evaluateSessionAdmission(
   const viewer = viewerFromContext(ctx, memberships);
   const accessRow = {
     ...row,
-    ownerUserId: row.userId ?? null,
+    ...sessionAccessFields(row),
     collaboratorIds: await new SessionCollaboratorStore(ctx.db).listUserIds(sessionId),
   };
   if (slot === "session") ctx.sessionAdmission = { row: accessRow, viewer };
@@ -138,7 +175,12 @@ export async function evaluateSessionAdmission(
   // The signed route grant authorizes actorless actions; the service resolver only checks visibility.
   const decision = viewer.kind === "service" ? null : checkSessionAccess(viewer, accessRow, action);
   if (resolverDecides(mode, row, action) && decision && !decision.allowed) {
-    return { kind: "action_denied", reason: decision.reason };
+    return decision.reason === SESSION_OWNER_ONLY_REASON
+      ? ownerOnly(accessRow)
+      : { kind: "action_denied", reason: decision.reason };
+  }
+  if (!resolverDecides(mode, row, action) && legacyOwnerGate(viewer, accessRow)) {
+    return ownerOnly(accessRow);
   }
   if (mode === "shadow") {
     const reason = !read.allowed

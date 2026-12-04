@@ -19,12 +19,23 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { createLogger } from "../logger";
 import { generateId } from "../auth/crypto";
+import { canonicalUserIdOf } from "../auth/principal";
 import { modelProviderAccountAdapterRegistry } from "../auth/model-provider-account-default-adapters";
 import {
   ModelProviderAccountBroker,
   ModelProviderAccountBrokerError,
 } from "../auth/model-provider-account-broker";
-import { ModelProviderAccountStore } from "../db/model-provider-accounts";
+import {
+  ModelProviderAccountStore,
+  type ModelProviderAccount,
+} from "../db/model-provider-accounts";
+import {
+  canAdministerProviderAccount,
+  canOperateOwnProviderAccount,
+  canSeeProviderAccount,
+  toProviderAccountListItem,
+  type ProviderAccountPrincipal,
+} from "../model-provider-accounts/account-access";
 import { D1ModelProviderAccountAtomicWriter } from "../db/model-provider-account-atomic-writer";
 import { ProviderCredentialStore } from "../db/provider-account-credentials";
 import { ProviderAccountAuthorizationStore } from "../db/provider-account-authorizations";
@@ -46,6 +57,7 @@ import {
   ProviderAccountSelectionPolicy,
   ProviderAccountSelectionPolicyError,
 } from "../model-provider-accounts/selection-policy";
+import { sessionAccountRefusal } from "../model-provider-accounts/session-account-ownership";
 import { admit, dispatch } from "../routing/admit";
 import type { ControlPlaneHonoEnv } from "../routing/hono-env";
 import type { Env } from "../types";
@@ -59,6 +71,8 @@ import {
   type RequestContext,
   type SandboxRouteContext,
   NO_AUTHORIZATION,
+  permissionRequirement,
+  requireAll,
   requirePermission,
 } from "./shared";
 import { parseQuery } from "./query";
@@ -154,6 +168,37 @@ const accountListQuerySchema = z.object({
     }),
 });
 
+function requestPrincipal(ctx: RequestContext): ProviderAccountPrincipal {
+  return {
+    userId: canonicalUserIdOf(ctx.principal),
+    permissions: ctx.authorization?.permissions ?? [],
+  };
+}
+
+type AccountAccess = "see" | "administer" | "own";
+
+/**
+ * The account when the caller may act on it. An account the caller cannot see is reported as
+ * missing; one they can see but not act on is forbidden.
+ */
+async function accessibleAccount(
+  ctx: RequestContext,
+  id: string,
+  access: AccountAccess
+): Promise<ModelProviderAccount | Response> {
+  const principal = requestPrincipal(ctx);
+  const account = await new ModelProviderAccountStore(ctx.db).getById(id);
+  if (!account || !canSeeProviderAccount(principal, account)) {
+    return error("Provider account not found", 404);
+  }
+  const allowed =
+    access === "see" ||
+    (access === "administer"
+      ? canAdministerProviderAccount(principal, account)
+      : canOperateOwnProviderAccount(principal, account));
+  return allowed ? account : error("Only the account's owner can do that", 403);
+}
+
 function accountId(id: string): string | Response {
   return MODEL_PROVIDER_ACCOUNT_ID_PATTERN.test(id)
     ? id
@@ -177,9 +222,6 @@ async function accountOperation(
     });
     if (/UNIQUE constraint/i.test(message)) {
       return error("Provider account conflicts with an existing account", 409);
-    }
-    if (/default account/i.test(message)) {
-      return error("A default provider account cannot be changed", 409);
     }
     return error("Provider account operation failed", 502);
   }
@@ -216,10 +258,24 @@ const ACCOUNTS_READ = admit({
   cacheControl: PRIVATE_NO_STORE,
   authorization: requirePermission("provider_accounts.read"),
 });
-const ACCOUNTS_MANAGE = admit({
+/**
+ * Lifecycle writes open to the owner and to provider_accounts.manage holders alike. Admission
+ * only needs read access; the handler decides per account, and the allow decision is audited
+ * like any other provider account write.
+ */
+const ACCOUNTS_LIFECYCLE_WRITE = admit({
   ...SCM_AGNOSTIC_HUMAN_USER_ROUTE,
   cacheControl: PRIVATE_NO_STORE,
-  authorization: requirePermission("provider_accounts.manage"),
+  authorization: {
+    ...requireAll(permissionRequirement("provider_accounts.read")),
+    auditAllowed: true,
+  },
+});
+/** Connecting and the owner's own operations: an account is always its connector's own. */
+const ACCOUNTS_MANAGE_OWN = admit({
+  ...SCM_AGNOSTIC_HUMAN_USER_ROUTE,
+  cacheControl: PRIVATE_NO_STORE,
+  authorization: requirePermission("provider_accounts.manage_own"),
 });
 
 export const modelProviderAccountRoutes = new Hono<ControlPlaneHonoEnv>();
@@ -233,13 +289,18 @@ modelProviderAccountRoutes.get("/model-provider-accounts", ACCOUNTS_READ, (c) =>
   dispatch(c, async (request, env, _params, ctx) => {
     const query = parseQuery(request, accountListQuerySchema);
     if (query instanceof Response) return query;
-    const listed = await service(env, ctx).list(query.provider, query.archived);
+    const principal = requestPrincipal(ctx);
+    const listed = (await service(env, ctx).list(query.provider, query.archived)).filter(
+      (account) =>
+        canSeeProviderAccount(principal, account) &&
+        (!query.status || account.status === query.status)
+    );
     return json({
-      accounts: query.status ? listed.filter((account) => account.status === query.status) : listed,
+      accounts: listed.map((account) => toProviderAccountListItem(principal, account)),
     });
   })
 );
-modelProviderAccountRoutes.post("/model-provider-accounts", ACCOUNTS_MANAGE, (c) =>
+modelProviderAccountRoutes.post("/model-provider-accounts", ACCOUNTS_MANAGE_OWN, (c) =>
   dispatch(c, async (request, env, _params, ctx) => {
     const body = await parseBody(
       request,
@@ -256,7 +317,7 @@ modelProviderAccountRoutes.post("/model-provider-accounts", ACCOUNTS_MANAGE, (c)
 );
 modelProviderAccountRoutes.post(
   "/model-provider-accounts/:provider/device-authorizations",
-  ACCOUNTS_MANAGE,
+  ACCOUNTS_MANAGE_OWN,
   (c) =>
     dispatch(c, async (request, env, params, ctx) => {
       const parsedProvider = provider(params.provider);
@@ -277,7 +338,7 @@ modelProviderAccountRoutes.post(
 );
 modelProviderAccountRoutes.post(
   "/model-provider-accounts/:provider/device-authorizations/:id/poll",
-  ACCOUNTS_MANAGE,
+  ACCOUNTS_MANAGE_OWN,
   (c) =>
     dispatch(c, async (_request, env, params, ctx) => {
       const parsedProvider = provider(params.provider);
@@ -291,7 +352,7 @@ modelProviderAccountRoutes.post(
 );
 modelProviderAccountRoutes.delete(
   "/model-provider-accounts/:provider/device-authorizations/:id",
-  ACCOUNTS_MANAGE,
+  ACCOUNTS_MANAGE_OWN,
   (c) =>
     dispatch(c, async (_request, env, params, ctx) => {
       const parsedProvider = provider(params.provider);
@@ -306,7 +367,7 @@ modelProviderAccountRoutes.delete(
 );
 modelProviderAccountRoutes.post(
   "/model-provider-accounts/:provider/authorization-codes",
-  ACCOUNTS_MANAGE,
+  ACCOUNTS_MANAGE_OWN,
   (c) =>
     dispatch(c, async (request, env, params, ctx) => {
       const parsedProvider = provider(params.provider);
@@ -331,7 +392,7 @@ modelProviderAccountRoutes.post(
 );
 modelProviderAccountRoutes.get(
   "/model-provider-accounts/:provider/authorization-codes/:id",
-  ACCOUNTS_MANAGE,
+  ACCOUNTS_MANAGE_OWN,
   (c) =>
     dispatch(c, async (_request, env, params, ctx) => {
       const parsedProvider = provider(params.provider);
@@ -347,7 +408,7 @@ modelProviderAccountRoutes.get(
 );
 modelProviderAccountRoutes.post(
   "/model-provider-accounts/:provider/authorization-codes/:id/complete",
-  ACCOUNTS_MANAGE,
+  ACCOUNTS_MANAGE_OWN,
   (c) =>
     dispatch(c, async (request, env, params, ctx) => {
       const parsedProvider = provider(params.provider);
@@ -374,7 +435,7 @@ modelProviderAccountRoutes.post(
 );
 modelProviderAccountRoutes.delete(
   "/model-provider-accounts/:provider/authorization-codes/:id",
-  ACCOUNTS_MANAGE,
+  ACCOUNTS_MANAGE_OWN,
   (c) =>
     dispatch(c, async (_request, env, params, ctx) => {
       const parsedProvider = provider(params.provider);
@@ -388,65 +449,82 @@ modelProviderAccountRoutes.delete(
     })
 );
 modelProviderAccountRoutes.get("/model-provider-accounts/:id", ACCOUNTS_READ, (c) =>
-  dispatch(c, async (_request, env, params, ctx) => {
+  dispatch(c, async (_request, _env, params, ctx) => {
     const id = accountId(params.id);
     if (id instanceof Response) return id;
-    const accounts = service(env, ctx);
-    return accountOperation(ctx, async () => json({ account: await accounts.get(id) }));
+    const account = await accessibleAccount(ctx, id, "see");
+    if (account instanceof Response) return account;
+    return json({ account: toProviderAccountListItem(requestPrincipal(ctx), account) });
   })
 );
-modelProviderAccountRoutes.patch("/model-provider-accounts/:id", ACCOUNTS_MANAGE, (c) =>
+modelProviderAccountRoutes.patch("/model-provider-accounts/:id", ACCOUNTS_MANAGE_OWN, (c) =>
   dispatch(c, async (request, env, params, ctx) => {
     const id = accountId(params.id);
     if (id instanceof Response) return id;
     const body = await parseBody(request, renameSchema, "Invalid provider account name");
     if (body instanceof Response) return body;
+    const owned = await accessibleAccount(ctx, id, "own");
+    if (owned instanceof Response) return owned;
     const accounts = service(env, ctx);
     return accountOperation(ctx, async () =>
       json({ account: await accounts.rename(id, body.displayName, ctx.principal.userId) })
     );
   })
 );
+// Verifying touches the credential, so it is the owner's alone; disabling and enabling are
+// also open to administrators, who can stop any account from being used.
 for (const action of ["verify", "disable", "enable"] as const) {
-  modelProviderAccountRoutes.post(`/model-provider-accounts/:id/${action}`, ACCOUNTS_MANAGE, (c) =>
-    dispatch(c, async (_request, env, params, ctx) => {
-      const id = accountId(params.id);
-      if (id instanceof Response) return id;
-      const accounts = service(env, ctx);
-      return accountOperation(ctx, async () => {
-        const account =
-          action === "verify"
-            ? await accounts.verify(id, ctx.principal.userId)
-            : await accounts.setStatus(
-                id,
-                action === "enable" ? "active" : "disabled",
-                ctx.principal.userId
-              );
-        return json({ account });
-      });
-    })
+  modelProviderAccountRoutes.post(
+    `/model-provider-accounts/:id/${action}`,
+    ACCOUNTS_LIFECYCLE_WRITE,
+    (c) =>
+      dispatch(c, async (_request, env, params, ctx) => {
+        const id = accountId(params.id);
+        if (id instanceof Response) return id;
+        const target = await accessibleAccount(ctx, id, action === "verify" ? "own" : "administer");
+        if (target instanceof Response) return target;
+        const accounts = service(env, ctx);
+        return accountOperation(ctx, async () => {
+          const account =
+            action === "verify"
+              ? await accounts.verify(id, ctx.principal.userId)
+              : await accounts.setStatus(
+                  id,
+                  action === "enable" ? "active" : "disabled",
+                  ctx.principal.userId
+                );
+          return json({ account });
+        });
+      })
   );
 }
-modelProviderAccountRoutes.post("/model-provider-accounts/:id/reconnect", ACCOUNTS_MANAGE, (c) =>
-  dispatch(c, async (request, env, params, ctx) => {
-    const id = accountId(params.id);
-    if (id instanceof Response) return id;
-    const body = await parseBody(
-      request,
-      reconnectModelProviderAccountRequestSchema,
-      "Invalid provider account reconnect request"
-    );
-    if (body instanceof Response) return body;
-    const accounts = service(env, ctx);
-    return accountOperation(ctx, async () =>
-      json({ account: await accounts.reconnect(id, body, ctx.principal.userId) })
-    );
-  })
+modelProviderAccountRoutes.post(
+  "/model-provider-accounts/:id/reconnect",
+  ACCOUNTS_MANAGE_OWN,
+  (c) =>
+    dispatch(c, async (request, env, params, ctx) => {
+      const id = accountId(params.id);
+      if (id instanceof Response) return id;
+      const body = await parseBody(
+        request,
+        reconnectModelProviderAccountRequestSchema,
+        "Invalid provider account reconnect request"
+      );
+      if (body instanceof Response) return body;
+      const owned = await accessibleAccount(ctx, id, "own");
+      if (owned instanceof Response) return owned;
+      const accounts = service(env, ctx);
+      return accountOperation(ctx, async () =>
+        json({ account: await accounts.reconnect(id, body, ctx.principal.userId) })
+      );
+    })
 );
-modelProviderAccountRoutes.delete("/model-provider-accounts/:id", ACCOUNTS_MANAGE, (c) =>
+modelProviderAccountRoutes.delete("/model-provider-accounts/:id", ACCOUNTS_LIFECYCLE_WRITE, (c) =>
   dispatch(c, async (_request, env, params, ctx) => {
     const id = accountId(params.id);
     if (id instanceof Response) return id;
+    const target = await accessibleAccount(ctx, id, "administer");
+    if (target instanceof Response) return target;
     const accounts = service(env, ctx);
     return accountOperation(ctx, async () => {
       await accounts.archive(id, ctx.principal.userId);
@@ -454,59 +532,62 @@ modelProviderAccountRoutes.delete("/model-provider-accounts/:id", ACCOUNTS_MANAG
     });
   })
 );
+// Defaults are per user: each caller reads and sets only their own, naming only their own
+// accounts. There is no workspace or team default.
 modelProviderAccountRoutes.get("/model-provider-account-defaults", ACCOUNTS_READ, (c) =>
   dispatch(c, async (_request, _env, _params, ctx) =>
-    json({ defaults: await new ProviderDefaultStore(ctx.db).list() })
+    json({ defaults: await new ProviderDefaultStore(ctx.db).list(ctx.principal.userId) })
   )
 );
-modelProviderAccountRoutes.put("/model-provider-account-defaults/:provider", ACCOUNTS_MANAGE, (c) =>
-  dispatch(c, async (request, _env, params, ctx) => {
-    const parsedProvider = provider(params.provider);
-    if (parsedProvider instanceof Response) return parsedProvider;
-    const body = await parseBody(
-      request,
-      modelProviderAccountDefaultRequestSchema,
-      "Invalid provider default"
-    );
-    if (body instanceof Response) return body;
-    const defaults = new ProviderDefaultStore(ctx.db);
-    try {
-      await new ProviderAccountSelectionPolicy(
-        new ModelProviderAccountStore(ctx.db),
-        modelProviderAccountAdapterRegistry
-      ).validateDefault(parsedProvider, body.providerAccountId);
-      await defaults.set(
-        parsedProvider,
-        body.providerAccountId,
-        body.unattendedMode,
-        ctx.principal.userId
+modelProviderAccountRoutes.put(
+  "/model-provider-account-defaults/:provider",
+  ACCOUNTS_MANAGE_OWN,
+  (c) =>
+    dispatch(c, async (request, _env, params, ctx) => {
+      const parsedProvider = provider(params.provider);
+      if (parsedProvider instanceof Response) return parsedProvider;
+      const body = await parseBody(
+        request,
+        modelProviderAccountDefaultRequestSchema,
+        "Invalid provider default"
       );
-      return json({ default: await defaults.get(parsedProvider) });
-    } catch (cause) {
-      if (cause instanceof ProviderAccountSelectionPolicyError) {
-        return error(cause.message, cause.status);
+      if (body instanceof Response) return body;
+      const userId = ctx.principal.userId;
+      const defaults = new ProviderDefaultStore(ctx.db);
+      try {
+        await new ProviderAccountSelectionPolicy(
+          new ModelProviderAccountStore(ctx.db),
+          modelProviderAccountAdapterRegistry
+        ).validateSelection(parsedProvider, body.providerAccountId, userId);
+        await defaults.set(userId, parsedProvider, body.providerAccountId, body.unattendedMode);
+        const saved = await defaults.get(userId, parsedProvider);
+        if (!saved) return error("Provider default could not be updated", 409);
+        return json({ default: saved });
+      } catch (cause) {
+        if (cause instanceof ProviderAccountSelectionPolicyError) {
+          return error(cause.message, cause.status);
+        }
+        if (cause instanceof ProviderDefaultConstraintError) {
+          return error(cause.message, 409);
+        }
+        logger.error("provider_account.default_update_failed", {
+          event: "provider_account.default_update_failed",
+          request_id: ctx.request_id,
+          trace_id: ctx.trace_id,
+          error: cause instanceof Error ? cause : String(cause),
+        });
+        return error("Provider default could not be updated", 502);
       }
-      if (cause instanceof ProviderDefaultConstraintError) {
-        return error(cause.message, 409);
-      }
-      logger.error("provider_account.default_update_failed", {
-        event: "provider_account.default_update_failed",
-        request_id: ctx.request_id,
-        trace_id: ctx.trace_id,
-        error: cause instanceof Error ? cause : String(cause),
-      });
-      return error("Provider default could not be updated", 502);
-    }
-  })
+    })
 );
 modelProviderAccountRoutes.delete(
   "/model-provider-account-defaults/:provider",
-  ACCOUNTS_MANAGE,
+  ACCOUNTS_MANAGE_OWN,
   (c) =>
     dispatch(c, async (_request, _env, params, ctx) => {
       const parsedProvider = provider(params.provider);
       if (parsedProvider instanceof Response) return parsedProvider;
-      await new ProviderDefaultStore(ctx.db).remove(parsedProvider);
+      await new ProviderDefaultStore(ctx.db).remove(ctx.principal.userId, parsedProvider);
       return new Response(null, { status: 204 });
     })
 );
@@ -662,6 +743,23 @@ async function handleProviderAccessWork(
       "Provider delivers a stored provider secret; use the runtime-credential route",
       409
     );
+  }
+  const boundAccount = await new ModelProviderAccountStore(ctx.db).getById(
+    binding.providerAccountId
+  );
+  const accountRefusal = boundAccount
+    ? await sessionAccountRefusal(ctx.db, sessionId, boundAccount)
+    : null;
+  if (accountRefusal) {
+    logger.error("provider_account.access_not_creators", {
+      event: "provider_account.access_not_creators",
+      request_id: ctx.request_id,
+      trace_id: ctx.trace_id,
+      session_id: sessionId,
+      provider: parsedProvider,
+      provider_account_id: boundAccount?.id,
+    });
+    return error(accountRefusal, 403);
   }
   const broker = new ModelProviderAccountBroker(
     {

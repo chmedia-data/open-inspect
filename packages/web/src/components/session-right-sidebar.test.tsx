@@ -665,6 +665,31 @@ describe("SessionRightSidebar", () => {
     expect(screen.getByText("main")).toBeVisible();
   });
 
+  it("shows why the sandbox is closed on someone else's session", () => {
+    const reason = "Only Ada can steer this session. Start your own.";
+    render(
+      <Sidebar
+        sessionId="session-1"
+        sessionState={{
+          ...sessionState,
+          sandboxStatus: "ready",
+          interactionRestriction: reason,
+        }}
+        participants={[]}
+        presenceSynced={false}
+        events={[]}
+        artifacts={[]}
+        onOpenMedia={vi.fn()}
+        capabilities={{ ...FULL_CAPABILITIES, sandboxAccess: false }}
+      />
+    );
+
+    selectTab("Tools");
+    expect(screen.queryByText("Terminal")).not.toBeInTheDocument();
+    expect(screen.queryByText("Open Editor")).not.toBeInTheDocument();
+    expect(screen.getByText(reason)).toBeVisible();
+  });
+
   it("keeps its ARIA target mounted when closed", () => {
     render(
       <Sidebar

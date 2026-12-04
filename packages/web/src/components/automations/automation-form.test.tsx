@@ -360,6 +360,50 @@ describe("automation cron submission", () => {
     expect(onSubmit.mock.calls[0][0].providerSelections).toEqual(providerSelections);
   });
 
+  it("runs a team-owned automation on API keys and drops account pins", () => {
+    const onSubmit = vi.fn();
+    const { container } = render(
+      <AutomationForm
+        mode="edit"
+        submitting={false}
+        onSubmit={onSubmit}
+        initialValues={{
+          name: "Provider pins",
+          repositories: singleRepository,
+          model: "openai/gpt-6.1-terra",
+          instructions: "Run with pins.",
+          teamId: "team-1",
+          providerSelections: {
+            openai: { mode: "provider_account" as const, accountId: "a".repeat(32) },
+            xai: { mode: "api_key" as const },
+          },
+        }}
+      />
+    );
+
+    expect(screen.getByText(/Team-owned automations run on API keys only/)).toBeInTheDocument();
+    expect(screen.getByLabelText("OpenAI authentication")).toBeDisabled();
+    expect(screen.getByLabelText("OpenAI authentication")).toHaveTextContent("Not pinned: API key");
+    fireEvent.submit(container.querySelector("form")!);
+
+    expect(onSubmit.mock.calls[0][0].providerSelections).toEqual({ xai: { mode: "api_key" } });
+  });
+
+  it("explains that unpinned providers of a personal automation use the API key", () => {
+    render(
+      <AutomationForm
+        mode="create"
+        submitting={false}
+        onSubmit={vi.fn()}
+        initialValues={{ name: "Mine", repositories: singleRepository, instructions: "Go." }}
+      />
+    );
+
+    expect(screen.getByText(/Unpinned providers run on the API key/)).toBeInTheDocument();
+    expect(screen.getByLabelText("OpenAI authentication")).toBeEnabled();
+    expect(screen.getByLabelText("OpenAI authentication")).toHaveTextContent("Not pinned: API key");
+  });
+
   it("groups conditions under an accessible name", () => {
     render(
       <AutomationForm
@@ -1650,11 +1694,13 @@ describe("agent harness", () => {
 
   const renderForm = (initialValues: Partial<AutomationFormValues>, mode: "create" | "edit") => {
     const onSubmit = vi.fn();
+    // The signed-in user owns what they edit here; a pinned automation is locked to its owner.
     const { container } = render(
       <AutomationForm
         mode={mode}
         submitting={false}
         onSubmit={onSubmit}
+        ownerUserId={mcpMocks.userId}
         initialValues={{ ...baseInitialValues, ...initialValues }}
       />
     );
@@ -1855,6 +1901,48 @@ describe("automation MCP servers", () => {
 
     rerender(<AutomationForm {...props} ownerUserId={OWNER} />);
     expect(screen.queryByText(/only its owner can change it/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeEnabled();
+  });
+
+  it("locks an automation pinned to its owner's subscription account to its owner", () => {
+    const props = {
+      mode: "edit" as const,
+      submitting: false,
+      onSubmit: vi.fn(),
+      initialValues: {
+        ...values,
+        model: "openai/gpt-6.1-terra",
+        providerSelections: {
+          openai: { mode: "provider_account" as const, accountId: "a".repeat(32) },
+        },
+      },
+    };
+    const { rerender } = render(<AutomationForm {...props} ownerUserId={OTHER} />);
+    expect(
+      screen.getByText(/runs on its owner's subscription account, so only its owner can change it/)
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeDisabled();
+    expect(screen.getByLabelText("OpenAI authentication")).toBeDisabled();
+
+    rerender(<AutomationForm {...props} ownerUserId={OWNER} />);
+    expect(screen.queryByText(/only its owner can change it/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeEnabled();
+  });
+
+  it("does not offer anyone but the owner to pin an account", () => {
+    render(
+      <AutomationForm
+        mode="edit"
+        submitting={false}
+        onSubmit={vi.fn()}
+        ownerUserId={OTHER}
+        initialValues={{ ...values, model: "openai/gpt-6.1-terra" }}
+      />
+    );
+    expect(
+      screen.getByText(/Only the automation's owner can pin one of their own subscription accounts/)
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("OpenAI authentication")).toBeDisabled();
     expect(screen.getByRole("button", { name: "Save Changes" })).toBeEnabled();
   });
 });

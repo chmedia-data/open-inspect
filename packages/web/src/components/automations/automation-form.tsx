@@ -12,7 +12,7 @@ import { SUBSCRIPTION_PROVIDER_IDS } from "@open-inspect/shared/types/provider-a
 import { MAX_AUTOMATION_NAME_LENGTH } from "@open-inspect/shared/types/automations";
 import { useProviderAccounts } from "@/hooks/use-provider-accounts";
 import { ProviderAuthControls } from "@/components/provider-auth-controls";
-import { setProviderSelection } from "@/lib/provider-selection";
+import { setProviderSelection, withoutProviderAccountPins } from "@/lib/provider-selection";
 import { FieldDescription } from "./automation-form-field";
 import {
   McpServerPicker,
@@ -119,11 +119,17 @@ export function AutomationForm({
         : !isOwner
           ? "Only the automation's owner can add personal servers."
           : null;
-  const ownerLocked =
-    !isOwner &&
-    (initialValues?.mcpServerIds ?? []).some((id) =>
-      mcpServers.some((server) => server.id === id && isPersonalMcpServer(server))
+  // A pin to the owner's subscription account acts as the owner just like a personal server.
+  // Team-owned automations never carry a pin; the form drops any it is handed.
+  const ownerPinned =
+    (initialValues?.teamId ?? null) === null &&
+    SUBSCRIPTION_PROVIDER_IDS.some(
+      (provider) => initialDraft.providerSelections[provider]?.mode === "provider_account"
     );
+  const usesPersonalServers = (initialValues?.mcpServerIds ?? []).some((id) =>
+    mcpServers.some((server) => server.id === id && isPersonalMcpServer(server))
+  );
+  const ownerLocked = !isOwner && (usesPersonalServers || ownerPinned);
   const environmentsUsable =
     (mode === "edit" &&
       sameEnvironmentIds(selectedEnvironmentIds, initialValues?.environmentIds ?? [])) ||
@@ -161,6 +167,13 @@ export function AutomationForm({
 
   // A harness switch drops pins the new harness cannot honour, so the form
   // never offers to save a configuration the server would refuse.
+  // A subscription account belongs to one person, so a team-owned automation runs on API keys
+  // only; account pins are dropped rather than saved for the server to refuse.
+  const teamOwned = teamId !== null;
+  const effectiveProviderSelections = teamOwned
+    ? withoutProviderAccountPins(providerSelections)
+    : providerSelections;
+
   const handleAgentChange = useCallback((next: AutomationAgentDraft) => {
     setAgent(next);
     setProviderSelections((current) =>
@@ -177,7 +190,7 @@ export function AutomationForm({
     draft: {
       name,
       instructions,
-      providerSelections,
+      providerSelections: effectiveProviderSelections,
       agent,
       trigger,
     },
@@ -275,20 +288,22 @@ export function AutomationForm({
           Provider authentication
         </legend>
         <FieldDescription className="mb-3">
-          Unpinned providers use defaults when each run starts. Pins are retained when the
-          configured model changes and apply only to future sessions.
+          {teamOwned
+            ? "Team-owned automations run on API keys only. A subscription account belongs to one person, so it cannot be pinned to a team's automation."
+            : !isOwner
+              ? "Unpinned providers run on the API key. Only the automation's owner can pin one of their own subscription accounts."
+              : "Unpinned providers run on the API key. You can pin one of your own subscription accounts instead; each run checks that it is still yours and fails if it is not. Pins are retained when the configured model changes and apply only to future sessions."}
         </FieldDescription>
         {SUBSCRIPTION_PROVIDER_IDS.map((provider) => (
           <ProviderAuthControls
             key={provider}
             provider={provider}
             harness={agent.harness}
-            accounts={providerAccounts.accounts}
-            defaultValue={providerAccounts.defaults.find((item) => item.provider === provider)}
-            value={providerSelections[provider]}
-            policyLabel="Use defaults when each run starts"
-            unattended
-            disabled={submitting}
+            accounts={teamOwned || !isOwner ? [] : providerAccounts.accounts}
+            value={effectiveProviderSelections[provider]}
+            policyLabel="Not pinned: API key"
+            unpinnedUsesApiKey
+            disabled={submitting || teamOwned || !isOwner}
             onChange={(selection) =>
               setProviderSelections((current) => setProviderSelection(current, provider, selection))
             }
@@ -335,8 +350,9 @@ export function AutomationForm({
 
       {ownerLocked && (
         <p className="text-sm text-muted-foreground" role="status">
-          This automation uses its owner&apos;s personal MCP servers, so only its owner can change
-          it. You can still pause it.
+          {usesPersonalServers
+            ? "This automation uses its owner's personal MCP servers, so only its owner can change it. You can still pause it."
+            : "This automation runs on its owner's subscription account, so only its owner can change it. You can still pause it."}
         </p>
       )}
 

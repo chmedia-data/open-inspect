@@ -4,7 +4,7 @@ import {
   type GitHubAutofixEnvelope,
   type GitHubAutofixSessionCommand,
 } from "@open-inspect/shared";
-import { AutofixService } from "./service";
+import { AutofixService, autofixNotOwnerComment } from "./service";
 import type { GitHubPullRequestFeedback } from "../source-control/providers/github-provider";
 import { SourceControlProviderError } from "../source-control/errors";
 import type { CredentialScope } from "../source-control";
@@ -127,6 +127,7 @@ function buildService() {
       author: { id: "7", login: "alice", type: "User" },
     })),
     hasPullRequestWritePermission: vi.fn(async () => true),
+    createPullRequestComment: vi.fn(async () => undefined),
   };
   const sessions = {
     fetch: vi.fn(async () => Response.json({ kind: "enqueued", messageId: "message-1" })),
@@ -229,6 +230,99 @@ describe("AutofixService", () => {
       expect(h.feedbackStore.markSkipped).not.toHaveBeenCalled();
     }
   );
+
+  describe("feedback from someone other than the session's owner", () => {
+    const notOwner = () => Response.json({ kind: "rejected", reason: "not_session_owner" });
+
+    it("is skipped, and its reviewer is told on the pull request", async () => {
+      const h = buildService();
+      h.sessions.fetch.mockResolvedValueOnce(notOwner());
+
+      await expect(h.service.process(PR_COMMENT_ENVELOPE)).resolves.toEqual({
+        kind: "completed",
+        decision: "skipped",
+        reason: "not_session_owner",
+      });
+      expect(h.feedbackStore.markSkipped).toHaveBeenCalledWith(
+        "github:pr_comment:1234",
+        "not_session_owner",
+        2_000
+      );
+      expect(h.github.createPullRequestComment).toHaveBeenCalledWith(
+        {
+          owner: "acme",
+          name: "widgets",
+          pullRequestNumber: 42,
+          body: autofixNotOwnerComment("alice"),
+        },
+        h.credentialScope
+      );
+    });
+
+    it("is skipped silently for a third-party bot's review the session refuses", async () => {
+      const h = buildService();
+      h.settings.resolve.mockResolvedValueOnce({
+        enabledRepos: null,
+        autofix: {
+          ...GITHUB_AUTOFIX_DEFAULTS,
+          enabled: true,
+          allowedReviewBots: ["coderabbitai[bot]"],
+        },
+      });
+      h.github.getPullRequestFeedback.mockResolvedValueOnce({
+        kind: "review",
+        id: "5678",
+        body: "Please address this.",
+        url: "https://github.com/acme/widgets/pull/42#pullrequestreview-5678",
+        state: "CHANGES_REQUESTED",
+        author: { id: "8", login: "coderabbitai[bot]", type: "Bot" },
+        comments: [],
+      });
+      h.sessions.fetch.mockResolvedValueOnce(notOwner());
+
+      await expect(
+        h.service.process({
+          version: 1,
+          eventType: "pull_request_review",
+          action: "submitted",
+          deliveryId: "delivery-3",
+          providerObject: { kind: "review", id: "5678" },
+          repository: { id: "99", owner: "acme", name: "widgets" },
+          pullRequestNumber: 42,
+          receivedAt: "2026-07-30T05:00:00.000Z",
+        })
+      ).resolves.toMatchObject({ decision: "skipped", reason: "not_session_owner" });
+      expect(h.github.createPullRequestComment).not.toHaveBeenCalled();
+    });
+
+    it("does not comment again on a redelivery that lost the skip transition", async () => {
+      const h = buildService();
+      h.sessions.fetch.mockResolvedValueOnce(notOwner());
+      h.feedbackStore.markSkipped.mockResolvedValueOnce(false);
+      h.feedbackStore.get.mockResolvedValueOnce({
+        feedbackKey: "github:pr_comment:1234",
+        decision: "skipped",
+        dispatchAttemptedAt: 2_000,
+        messageId: null,
+        reason: "not_session_owner",
+      });
+
+      await h.service.process(PR_COMMENT_ENVELOPE);
+
+      expect(h.github.createPullRequestComment).not.toHaveBeenCalled();
+    });
+
+    it("keeps the skip when the comment cannot be posted", async () => {
+      const h = buildService();
+      h.sessions.fetch.mockResolvedValueOnce(notOwner());
+      h.github.createPullRequestComment.mockRejectedValueOnce(new Error("GitHub down"));
+
+      await expect(h.service.process(PR_COMMENT_ENVELOPE)).resolves.toMatchObject({
+        decision: "skipped",
+        reason: "not_session_owner",
+      });
+    });
+  });
 
   it("recovers an admitted message when the dispatch response is lost", async () => {
     const h = buildService();

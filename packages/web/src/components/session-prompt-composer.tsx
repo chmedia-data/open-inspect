@@ -36,6 +36,11 @@ type SessionPromptComposerProps = {
     draftLocked: boolean;
     sendBlocked: boolean;
     blockedReason?: string;
+    /**
+     * Why this viewer may not prompt the session at all, such as a session that runs on another
+     * member's subscription account. Disables the whole composer.
+     */
+    restriction?: string | null;
     submitError: string | null;
     inputRef: React.RefObject<HTMLTextAreaElement | null>;
     onSubmit: (e: React.FormEvent) => void;
@@ -71,11 +76,12 @@ export function SessionPromptComposer({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const hasContent = prompt.value.trim().length > 0 || attachments.items.length > 0;
   const sessionPromptable = isSessionPromptable(session.status);
+  const restricted = Boolean(prompt.restriction);
   const sendDisabled =
-    !hasContent || prompt.draftLocked || prompt.sendBlocked || !sessionPromptable;
+    !hasContent || prompt.draftLocked || prompt.sendBlocked || !sessionPromptable || restricted;
   // Keep the complete draft stable while its attachments upload and until
   // the server confirms that the matching prompt was queued.
-  const attachmentsLocked = prompt.draftLocked;
+  const attachmentsLocked = prompt.draftLocked || restricted;
   const {
     isDraggingOver,
     handleFileInputChange,
@@ -112,6 +118,7 @@ export function SessionPromptComposer({
             onArchive={session.onArchive}
             onUnarchive={session.onUnarchive}
             capabilities={session.capabilities}
+            interactionRestriction={prompt.restriction}
           />
         </div>
 
@@ -139,7 +146,7 @@ export function SessionPromptComposer({
               onValueChange={prompt.onValueChange}
               onKeyDown={prompt.onKeyDown}
               maxLength={MAX_WEB_PROMPT_CHARS}
-              disabled={prompt.draftLocked}
+              disabled={prompt.draftLocked || restricted}
               onPaste={handlePaste}
               autoComplete="off"
               placeholder={prompt.isProcessing ? "Add a follow-up..." : "Ask or build anything"}
@@ -172,13 +179,21 @@ export function SessionPromptComposer({
               >
                 <PaperclipIcon className="w-5 h-5" />
               </button>
-              {prompt.isProcessing && session.capabilities.lifecycle && (
+              {prompt.isProcessing && (session.capabilities.lifecycle || restricted) && (
                 <button
                   type="button"
                   onClick={prompt.onStopExecution}
-                  className="p-2 text-destructive hover:bg-destructive-muted transition"
-                  title="Stop current prompt; queued prompts will continue"
+                  disabled={!session.capabilities.lifecycle}
+                  className="p-2 text-destructive hover:bg-destructive-muted transition disabled:opacity-30 disabled:cursor-not-allowed"
+                  title={
+                    session.capabilities.lifecycle
+                      ? "Stop current prompt; queued prompts will continue"
+                      : (prompt.restriction ?? undefined)
+                  }
                   aria-label="Stop current prompt; queued prompts will continue"
+                  aria-description={
+                    session.capabilities.lifecycle ? undefined : (prompt.restriction ?? undefined)
+                  }
                 >
                   <StopIcon className="w-5 h-5" />
                 </button>
@@ -215,7 +230,7 @@ export function SessionPromptComposer({
                 onModelChange={model.onModelChange}
                 onReasoningEffortChange={model.onReasoningEffortChange}
                 harness={session.harness}
-                disabled={prompt.draftLocked || !sessionPromptable}
+                disabled={prompt.draftLocked || !sessionPromptable || restricted}
               />
             </div>
 
@@ -230,7 +245,15 @@ export function SessionPromptComposer({
               {prompt.submitError}
             </p>
           )}
-          {prompt.blockedReason && (
+          {prompt.restriction && (
+            <p
+              role="status"
+              className="border-t border-warning/30 bg-warning/5 px-4 py-2 text-sm text-warning"
+            >
+              {prompt.restriction}
+            </p>
+          )}
+          {!prompt.restriction && prompt.blockedReason && (
             <p className="border-t border-warning/30 bg-warning/5 px-4 py-2 text-sm text-warning">
               {prompt.blockedReason}
             </p>

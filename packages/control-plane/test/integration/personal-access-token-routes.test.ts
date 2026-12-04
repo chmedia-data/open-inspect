@@ -15,7 +15,7 @@ import * as repositoryResolution from "../../src/repos/resolve";
 import { cleanD1Tables } from "./cleanup";
 import { initSession, queryDO, seedActiveUser, seedEvents } from "./helpers";
 import { fetchRuns } from "./run-helpers";
-import { seedEnvironment } from "./ownership-test-helpers";
+import { seedEnvironment, seedTeam } from "./ownership-test-helpers";
 
 const BASE = "https://cp.test";
 const OWNER = "77777777777777777777777777777777";
@@ -345,9 +345,32 @@ describe("driving sessions with a token", () => {
     ).toBe(1);
   });
 
-  it("refuses to prompt another user's session that includes their personal memory", async () => {
-    // An account merge could later make that memory the token owner's while the prompt is queued.
+  it("refuses to prompt a team automation's run that includes its executor's personal memory", async () => {
+    // Only a session's owner may prompt it, except that every member of the team owning an
+    // automation may prompt its runs, which belong to its executor. An account merge could
+    // later make that memory the token owner's while the prompt is queued.
     const { sessionName } = await initSession({ userId: OTHER });
+    await seedTeam("team-pat-memory", [
+      [OWNER, "member"],
+      [OTHER, "member"],
+    ]);
+    await env.DB.prepare(
+      `INSERT INTO automations
+         (id, owner_team_id, name, instructions, schedule_cron, model, created_by, user_id,
+          created_at, updated_at)
+       VALUES ('auto-pat-memory', 'team-pat-memory', 'Team run', 'Run tests', '0 9 * * *',
+         'anthropic/claude-sonnet-4-6', ?, ?, 1, 1)`
+    )
+      .bind(OTHER, OTHER)
+      .run();
+    await env.DB.prepare(
+      `UPDATE sessions
+         SET owner_team_id = 'team-pat-memory', visibility = 'team', automation_id = 'auto-pat-memory',
+             spawn_source = 'automation'
+       WHERE id = ?`
+    )
+      .bind(sessionName)
+      .run();
     await env.DB.prepare(
       `INSERT INTO session_memory_manifests
          (session_id, selection_version, manifest_sha256, personal_owner_user_id,
@@ -357,7 +380,8 @@ describe("driving sessions with a token", () => {
     )
       .bind(sessionName, OTHER)
       .run();
-    const token = await issueToken(OWNER, ["sessions.collaborate"]);
+    // A team-owned run is admitted by the session resolver, which also requires sessions.read.
+    const token = await issueToken(OWNER, ["sessions.read", "sessions.collaborate"]);
     const refused = await withToken(token, `/sessions/${sessionName}/prompt`, {
       method: "POST",
       body: { content: "Run the tests" },

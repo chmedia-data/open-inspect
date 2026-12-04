@@ -20,6 +20,7 @@ import {
 } from "./helpers";
 
 const BROWSER_USER_ID = "11111111111111111111111111111111";
+const AUTOMATION_OWNER = { userId: BROWSER_USER_ID, ownerTeamId: null };
 const SANDBOX_ID = "harness-selection-sandbox";
 const SANDBOX_TOKEN = "harness-selection-sandbox-token";
 
@@ -92,16 +93,22 @@ describe("harness policy with real D1 and Durable Object storage", () => {
 
   it("accepts native API-key routing when no connected-account default exists", async () => {
     await expect(
-      validateHarnessAutomationAuth(env.DB, "codex", "openai/gpt-6.2-astra", {})
+      validateHarnessAutomationAuth(env.DB, "codex", "openai/gpt-6.2-astra", {}, AUTOMATION_OWNER)
     ).resolves.toBeUndefined();
     await expect(
-      validateHarnessAutomationAuth(env.DB, "codex", "openai/gpt-6.2-astra", {
-        openai: { mode: "api_key" },
-        anthropic: { mode: "provider_account", accountId: "unreachable-stale-account" },
-      })
+      validateHarnessAutomationAuth(
+        env.DB,
+        "codex",
+        "openai/gpt-6.2-astra",
+        {
+          openai: { mode: "api_key" },
+          anthropic: { mode: "provider_account", accountId: "unreachable-stale-account" },
+        },
+        AUTOMATION_OWNER
+      )
     ).resolves.toBeUndefined();
     await expect(
-      validateHarnessAutomationAuth(env.DB, "opencode", DEFAULT_MODEL, {})
+      validateHarnessAutomationAuth(env.DB, "opencode", DEFAULT_MODEL, {}, AUTOMATION_OWNER)
     ).resolves.toBeUndefined();
   });
 
@@ -110,6 +117,7 @@ describe("harness policy with real D1 and Durable Object storage", () => {
       harness: "codex",
       unattended: false,
       explicit: { openai: { mode: "api_key" } },
+      userId: BROWSER_USER_ID,
     });
     const { stub } = await initNamedSession(`harness-policy-${crypto.randomUUID()}`, {
       harness: "codex",
@@ -128,6 +136,7 @@ describe("harness policy with real D1 and Durable Object storage", () => {
       harness: "codex",
       unattended: false,
       explicit: { openai: { mode: "api_key" } },
+      userId: BROWSER_USER_ID,
     });
     const { stub } = await initNamedSession(`harness-disable-${crypto.randomUUID()}`, {
       harness: "codex",
@@ -194,6 +203,7 @@ describe("harness policy with real D1 and Durable Object storage", () => {
         harness: "codex",
         unattended: false,
         explicit: { openai: { mode: "api_key" } },
+        userId: BROWSER_USER_ID,
       });
       return initNamedSession(`${name}-${crypto.randomUUID()}`, {
         harness: "codex",

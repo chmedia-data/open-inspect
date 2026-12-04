@@ -153,7 +153,9 @@ export function MobileSessionActions({
               <LinkIcon className="w-4 h-4" />
               Copy link
             </DropdownMenuItem>
-            {actions.capabilities.lifecycle && <DropdownMenuSeparator />}
+            {(actions.capabilities.lifecycle || actions.interactionRestriction) && (
+              <DropdownMenuSeparator />
+            )}
             {actions.capabilities.lifecycle && (
               <DropdownMenuItem
                 onClick={controls.handleArchiveToggle}
@@ -161,6 +163,17 @@ export function MobileSessionActions({
               >
                 <ArchiveIcon className="w-4 h-4" />
                 {controls.isArchived ? "Unarchive" : "Archive"}
+              </DropdownMenuItem>
+            )}
+            {!actions.capabilities.lifecycle && actions.interactionRestriction && (
+              <DropdownMenuItem disabled title={actions.interactionRestriction}>
+                <ArchiveIcon className="w-4 h-4" />
+                <span className="flex flex-col">
+                  {controls.isArchived ? "Unarchive" : "Archive"}
+                  <span className="text-xs text-muted-foreground">
+                    {actions.interactionRestriction}
+                  </span>
+                </span>
               </DropdownMenuItem>
             )}
           </DropdownMenuContent>

@@ -21,8 +21,8 @@ import {
   startProviderDeviceAuthorizationRequestSchema,
   startProviderDeviceAuthorizationResponseSchema,
   type ConnectModelProviderAccountRequest,
-  type ModelProviderAccount,
   type ModelProviderAccountDefault,
+  type ModelProviderAccountListItem,
   type ProviderAuthorizationCodeStatusResponse,
   type ReconnectModelProviderAccountRequest,
   type StartProviderAuthorizationCodeRequest,
@@ -95,6 +95,11 @@ async function requestProviderResourceWithoutContent(
   if (response.status !== 204) throw new Error("Invalid provider account response");
 }
 
+/**
+ * The caller's view of provider accounts and their own per-provider defaults. Accounts are
+ * personal: members see their own, and holders of `provider_accounts.manage` also see other
+ * people's, flagged `usable: false`.
+ */
 export function useProviderAccounts() {
   const { hasPermission } = useCurrentUserAuthorization();
   const canRead = hasPermission("provider_accounts.read");
@@ -111,7 +116,7 @@ export function useProviderAccounts() {
       provider,
       ...SUBSCRIPTION_PROVIDER_DISPLAY_METADATA[provider],
     })),
-    accounts: (accounts.data ?? []) as ModelProviderAccount[],
+    accounts: (accounts.data ?? []) as ModelProviderAccountListItem[],
     defaults: (defaults.data ?? []) as ModelProviderAccountDefault[],
     loading: accounts.isLoading || defaults.isLoading,
     error: accounts.error ?? defaults.error,
@@ -278,6 +283,7 @@ export async function archiveProviderAccount(id: string) {
   return requestProviderResourceWithoutContent(`${ACCOUNTS_KEY}/${id}`, { method: "DELETE" });
 }
 
+/** Sets the caller's own default for a provider; the account must be one of theirs. */
 export async function setProviderAccountDefault(
   provider: SubscriptionProviderId,
   providerAccountId: string,
@@ -293,4 +299,12 @@ export async function setProviderAccountDefault(
       }
     )
   ).default;
+}
+
+/** Clears the caller's own default for a provider; their sessions then fall back to the API key. */
+export async function clearProviderAccountDefault(provider: SubscriptionProviderId) {
+  const parsedProvider = subscriptionProviderIdSchema.parse(provider);
+  await requestProviderResourceWithoutContent(`${DEFAULTS_KEY}/${parsedProvider}`, {
+    method: "DELETE",
+  });
 }

@@ -23,13 +23,16 @@ function activeOpenAiAccount(id: string): (typeof mocks.providerAccountsValue)[n
     displayName: "Team ChatGPT",
     externalAccountId: "acct_public",
     status: "active",
-    createdBy: null,
-    updatedBy: null,
+    ownerUserId: "user-1",
+    createdBy: "user-1",
+    updatedBy: "user-1",
     lastVerifiedAt: null,
     lastUsedAt: null,
     createdAt: 1,
     updatedAt: 1,
     archivedAt: null,
+    usable: true,
+    manageable: true,
   };
 }
 
@@ -400,6 +403,48 @@ describe("Home", () => {
       model: openAiModel,
       providerSelections: { openai: { mode: "provider_account", accountId } },
     });
+  });
+
+  it("offers only the caller's own accounts and drops a stored pin to someone else's", async () => {
+    const openAiModel = "openai/gpt-6.1-terra";
+    const ownAccountId = "a".repeat(32);
+    const othersAccountId = "d".repeat(32);
+    mocks.enabledModelsValue = [DEFAULT_MODEL, openAiModel];
+    mocks.enabledModelOptionsValue.push({
+      category: "OpenAI",
+      models: [{ id: openAiModel, name: "GPT-6.1 Terra", description: "" }],
+    });
+    mocks.providerAccountsValue = [
+      activeOpenAiAccount(ownAccountId),
+      {
+        ...activeOpenAiAccount(othersAccountId),
+        displayName: "Colleague ChatGPT",
+        ownerUserId: "user-2",
+        usable: false,
+      },
+    ];
+    localStorage.setItem("open-inspect-last-selected-model", openAiModel);
+    localStorage.setItem(
+      "open-inspect-last-provider-selections:v1",
+      JSON.stringify({ openai: { mode: "provider_account", accountId: othersAccountId } })
+    );
+    render(<Home />);
+
+    await waitFor(() =>
+      expect(localStorage.getItem("open-inspect-last-provider-selections:v1")).toBe("{}")
+    );
+    fireEvent.pointerDown(
+      await screen.findByRole("button", { name: /^OpenAI authentication options/ }),
+      { button: 0, ctrlKey: false }
+    );
+    const authenticationMenu = await screen.findByRole("menuitem", {
+      name: "OpenAI authentication",
+    });
+    authenticationMenu.focus();
+    fireEvent.keyDown(authenticationMenu, { key: "ArrowRight" });
+
+    expect(await screen.findByRole("menuitemradio", { name: "Team ChatGPT" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitemradio", { name: "Colleague ChatGPT" })).toBeNull();
   });
 
   it("migrates a valid legacy provider selection", async () => {

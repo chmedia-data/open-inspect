@@ -59,7 +59,7 @@ async function seedSessionRun({ runCreatedAt = Date.now(), sessionUpdatedAt = Da
     created_at: runCreatedAt,
     completed_at: runCreatedAt,
   });
-  await seedRun(run, { concurrencyKey: "webhook:session:card-42" });
+  await seedRun(run, { concurrencyKey: "webhook:session:card-42", source: "event" });
   return run;
 }
 
@@ -132,7 +132,7 @@ describe("Scheduler webhook sessionKey (real D1)", () => {
       status: "completed",
       completed_at: Date.now(),
     });
-    await seedRun(second, { concurrencyKey: "webhook:session:card-43" });
+    await seedRun(second, { concurrencyKey: "webhook:session:card-43", source: "event" });
     const { scheduler, prompts } = createScheduler(25);
 
     const deliveries = await Promise.allSettled([
@@ -219,7 +219,7 @@ describe("Scheduler webhook sessionKey (real D1)", () => {
       const sessionId = `session-launching-${Date.now()}`;
       await seedAutomation(Date.now());
       const run = makeRunRow(AUTOMATION_ID, { id: "run-launching", status: "starting" });
-      await seedRun(run, { concurrencyKey: "webhook:session:card-42" });
+      await seedRun(run, { concurrencyKey: "webhook:session:card-42", source: "event" });
       const store = new AutomationStore(env.DB);
       // The launch has claimed its session; the session itself is not created yet.
       expect(await store.claimRunSession(run.id, sessionId, Date.now(), Date.now() + 60_000)).toBe(
@@ -295,7 +295,7 @@ describe("Scheduler webhook sessionKey (real D1)", () => {
       .bind(SESSION_ID, OWNER, AUTOMATION_ID, Date.now(), Date.now())
       .run();
     const run = makeRunRow(AUTOMATION_ID, { id: "run-launching", status: "starting" });
-    await seedRun(run, { concurrencyKey: "webhook:session:card-42" });
+    await seedRun(run, { concurrencyKey: "webhook:session:card-42", source: "event" });
     const store = new AutomationStore(env.DB);
     await store.claimRunSession(run.id, SESSION_ID, Date.now(), Date.now() + 60_000);
     return { run, store };
@@ -389,7 +389,7 @@ describe("Scheduler webhook sessionKey (real D1)", () => {
   it("drops held deliveries when the run fails before claiming a session", async () => {
     await seedAutomation(Date.now());
     const run = makeRunRow(AUTOMATION_ID, { id: "run-pre-claim-failure", status: "starting" });
-    await seedRun(run, { concurrencyKey: "webhook:session:card-42" });
+    await seedRun(run, { concurrencyKey: "webhook:session:card-42", source: "event" });
     const store = new AutomationStore(env.DB);
     const { scheduler } = createScheduler();
 

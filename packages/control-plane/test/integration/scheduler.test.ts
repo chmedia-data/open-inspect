@@ -59,9 +59,6 @@ describe("Scheduler (integration)", () => {
   beforeEach(async () => {
     await cleanD1Tables();
     await seedActiveUser("user-1");
-    await env.DB.exec(
-      "DELETE FROM model_provider_account_defaults; DELETE FROM model_provider_accounts;"
-    );
   });
 
   it("resolves a Codex automation without configured OpenAI auth to the API key", async () => {
@@ -71,10 +68,10 @@ describe("Scheduler (integration)", () => {
       model: "openai/gpt-6.1-sol",
     });
     await new AutomationStore(env.DB).create(automation);
-    expect(await resolveAutomationProviderAuth(env.DB, automation.id, "codex")).toContainEqual({
+    expect(await resolveAutomationProviderAuth(env.DB, automation, "codex")).toContainEqual({
       provider: "openai",
       authMode: "api_key",
-      selectionSource: "api_key_fallback",
+      selectionSource: "automation_api_key",
     });
   });
 
@@ -84,6 +81,7 @@ describe("Scheduler (integration)", () => {
       xai: "00000000000000000000000000000002",
     } as const;
 
+    /** Accounts owned by the automation owner, each also the owner's interactive default. */
     async function seedProviderAccounts(): Promise<void> {
       const accounts = new ModelProviderAccountStore(env.DB);
       const defaults = new ProviderDefaultStore(env.DB);
@@ -92,27 +90,35 @@ describe("Scheduler (integration)", () => {
           id: accountIds[provider],
           provider,
           displayName: provider,
+          ownerUserId: "user-1",
         });
-        await defaults.set(provider, accountIds[provider], "provider_account", null);
+        await defaults.set("user-1", provider, accountIds[provider], "provider_account");
       }
+    }
+
+    async function createPinnedAutomation(
+      provider: "openai" | "xai",
+      overrides: Partial<AutomationRow>
+    ): Promise<AutomationRow> {
+      const automation = makeAutomation(overrides);
+      await new AutomationStore(env.DB).create(automation);
+      await sqlDatabase(env.DB).batch(
+        new AutomationModelProviderAuthStore(env.DB).bindReplace(
+          automation.id,
+          { [provider]: { mode: "provider_account", accountId: accountIds[provider] } },
+          Date.now()
+        )
+      );
+      return automation;
     }
 
     it.each(["openai", "xai"] as const)("uses an account pin for %s", async (provider) => {
       await seedProviderAccounts();
-      const automation = makeAutomation({ id: `auto-account-${provider}` });
-      await new AutomationStore(env.DB).create(automation);
-      const authStore = new AutomationModelProviderAuthStore(env.DB);
-      await sqlDatabase(env.DB).batch(
-        authStore.bindReplace(
-          automation.id,
-          {
-            [provider]: { mode: "provider_account", accountId: accountIds[provider] },
-          },
-          Date.now()
-        )
-      );
+      const automation = await createPinnedAutomation(provider, {
+        id: `auto-account-${provider}`,
+      });
 
-      const resolved = await resolveAutomationProviderAuth(env.DB, automation.id);
+      const resolved = await resolveAutomationProviderAuth(env.DB, automation);
 
       expect(resolved).toContainEqual({
         provider,
@@ -121,6 +127,39 @@ describe("Scheduler (integration)", () => {
         selectionSource: "automation_pin",
       });
     });
+
+    it.each(["openai", "xai"] as const)(
+      "fails a %s pin on an account its owner does not own",
+      async (provider) => {
+        await seedProviderAccounts();
+        await seedActiveUser("user-2");
+        const automation = await createPinnedAutomation(provider, {
+          id: `auto-foreign-${provider}`,
+          created_by: "user-2",
+          user_id: "user-2",
+        });
+
+        await expect(resolveAutomationProviderAuth(env.DB, automation)).rejects.toThrow(
+          /^The automation's pinned provider account no longer belongs to its owner/
+        );
+      }
+    );
+
+    it.each(["openai", "xai"] as const)(
+      "fails a %s account pin on a team-owned automation",
+      async (provider) => {
+        await seedProviderAccounts();
+        await seedTeam("team-pinned");
+        const automation = await createPinnedAutomation(provider, {
+          id: `auto-team-${provider}`,
+          owner_team_id: "team-pinned",
+        });
+
+        await expect(resolveAutomationProviderAuth(env.DB, automation)).rejects.toThrow(
+          /^Team-owned automations run on API keys only/
+        );
+      }
+    );
 
     it.each(["openai", "xai"] as const)("uses an API-key pin for %s", async (provider) => {
       await seedProviderAccounts();
@@ -131,7 +170,7 @@ describe("Scheduler (integration)", () => {
         authStore.bindReplace(automation.id, { [provider]: { mode: "api_key" } }, Date.now())
       );
 
-      const resolved = await resolveAutomationProviderAuth(env.DB, automation.id);
+      const resolved = await resolveAutomationProviderAuth(env.DB, automation);
 
       expect(resolved).toEqual(
         expect.arrayContaining([
@@ -145,34 +184,25 @@ describe("Scheduler (integration)", () => {
     });
 
     it.each(["openai", "xai"] as const)(
-      "resolves the unattended policy on every unpinned %s run",
+      "runs every unpinned %s run on the API key, ignoring the owner's default",
       async (provider) => {
         await seedProviderAccounts();
         const automation = makeAutomation({ id: `auto-policy-${provider}` });
         await new AutomationStore(env.DB).create(automation);
         const defaults = new ProviderDefaultStore(env.DB);
-        await defaults.set(provider, accountIds[provider], "api_key", null);
+        const unpinned = {
+          provider,
+          authMode: "api_key",
+          selectionSource: "automation_api_key",
+        };
 
-        await expect(resolveAutomationProviderAuth(env.DB, automation.id)).resolves.toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              provider,
-              authMode: "api_key",
-              selectionSource: "unattended_policy",
-            }),
-          ])
+        await expect(resolveAutomationProviderAuth(env.DB, automation)).resolves.toContainEqual(
+          unpinned
         );
 
-        await defaults.set(provider, accountIds[provider], "provider_account", null);
-        await expect(resolveAutomationProviderAuth(env.DB, automation.id)).resolves.toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              provider,
-              authMode: "provider_account",
-              providerAccountId: accountIds[provider],
-              selectionSource: "unattended_policy",
-            }),
-          ])
+        await defaults.set("user-1", provider, accountIds[provider], "api_key");
+        await expect(resolveAutomationProviderAuth(env.DB, automation)).resolves.toContainEqual(
+          unpinned
         );
       }
     );

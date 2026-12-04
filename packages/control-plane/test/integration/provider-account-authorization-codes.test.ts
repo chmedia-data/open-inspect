@@ -6,7 +6,7 @@ import {
   type AnthropicProviderCredential,
 } from "../../src/auth/model-provider-account-anthropic-adapter";
 import { cleanD1Tables } from "./cleanup";
-import { serviceFetch } from "./helpers";
+import { seedProviderAccountOwner, serviceFetch } from "./helpers";
 
 const ACCOUNT_ID = "44".repeat(16);
 const USER_ID = "11111111111111111111111111111111";
@@ -75,14 +75,21 @@ function parseAnthropicCredential(
   );
 }
 
-async function seedAccount(status = "reconnect_required"): Promise<void> {
+/** An Anthropic slot owned by `owner`, by default the browser user who drives the routes. */
+async function seedAccount(
+  status = "reconnect_required",
+  owner = USER_ID,
+  externalAccountId: string | null = null
+): Promise<void> {
   const now = Date.now();
+  const ownerUserId = await seedProviderAccountOwner(owner);
   await env.DB.prepare(
     `INSERT INTO model_provider_accounts
-      (id, provider, display_name, external_account_id, status, created_at, updated_at)
-     VALUES (?, 'anthropic', 'Preserved Claude', NULL, ?, ?, ?)`
+      (id, provider, display_name, external_account_id, status, owner_user_id, created_at,
+       updated_at)
+     VALUES (?, 'anthropic', 'Preserved Claude', ?, ?, ?, ?, ?)`
   )
-    .bind(ACCOUNT_ID, status, now, now)
+    .bind(ACCOUNT_ID, externalAccountId, status, ownerUserId, now, now)
     .run();
   await credentials().create({
     providerAccountId: ACCOUNT_ID,
@@ -165,11 +172,13 @@ describe("provider account authorization-code routes", () => {
       encrypted_provider_data: null,
       processing_owner: null,
     });
+    expect(body.account).toMatchObject({ ownerUserId: USER_ID });
     await expect(
       env.DB.prepare(
-        "SELECT provider_account_id, unattended_mode FROM model_provider_account_defaults WHERE provider = 'anthropic'"
+        "SELECT user_id, provider_account_id, unattended_mode FROM user_model_provider_defaults WHERE provider = 'anthropic'"
       ).first()
     ).resolves.toEqual({
+      user_id: USER_ID,
       provider_account_id: body.account.id,
       unattended_mode: "provider_account",
     });
@@ -320,6 +329,39 @@ describe("provider account authorization-code routes", () => {
     expect(
       (await credentials().readCredentialState(ACCOUNT_ID, "anthropic"))?.credentialVersion
     ).toBe(1);
+  });
+
+  it("refuses a create whose Claude account another member already connected", async () => {
+    await ensureAuthenticatedUser();
+    await seedAccount("active", "other-member", "integration-anthropic-account");
+    const { result } = await start({ operation: "create", displayName: "Must not attach" });
+
+    const response = await complete(result.transactionId, GOOD_CODE);
+
+    await expect(response.json()).resolves.toMatchObject({ status: "failed" });
+    expect(await accountCount()).toBe(1);
+    await expect(
+      env.DB.prepare("SELECT owner_user_id, display_name FROM model_provider_accounts WHERE id = ?")
+        .bind(ACCOUNT_ID)
+        .first()
+    ).resolves.toEqual({ owner_user_id: "other-member", display_name: "Preserved Claude" });
+    expect(
+      (await credentials().readCredentialState(ACCOUNT_ID, "anthropic"))?.credentialVersion
+    ).toBe(1);
+  });
+
+  it("refuses to start a reconnect of another member's account", async () => {
+    await ensureAuthenticatedUser();
+    await seedAccount("reconnect_required", "other-member");
+
+    const { response } = await start({ operation: "reconnect", providerAccountId: ACCOUNT_ID });
+
+    expect(response.status).toBe(404);
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM model_provider_account_authorizations"
+      ).first<{ count: number }>()
+    ).toEqual({ count: 0 });
   });
 
   it("refuses a pasted setup token on an account the browser flow named", async () => {

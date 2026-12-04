@@ -1,6 +1,10 @@
 import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanD1Tables } from "./cleanup";
+import {
+  applyProviderAccountScoping,
+  rewindProviderAccountScoping,
+} from "./provider-account-scoping-migration";
 
 const now = 1_700_000_000_000;
 
@@ -25,9 +29,17 @@ async function applyMigration(): Promise<void> {
   await env.DB.batch(migration.queries.map((query) => env.DB.prepare(query)));
 }
 
+// Migration 0113 replaced the workspace default table, so these tests run against the
+// schema as it stood before it.
 describe("migration 0068: default single provider accounts", () => {
-  beforeEach(cleanD1Tables);
-  afterEach(cleanD1Tables);
+  beforeEach(async () => {
+    await cleanD1Tables();
+    await rewindProviderAccountScoping();
+  });
+  afterEach(async () => {
+    await applyProviderAccountScoping();
+    await cleanD1Tables();
+  });
 
   it("defaults the sole active account without choosing between multiple accounts", async () => {
     await seedAccount("xai-only", "xai");

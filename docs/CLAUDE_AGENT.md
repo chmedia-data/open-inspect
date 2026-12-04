@@ -35,9 +35,10 @@ The composer shows a harness menu beside the model picker; the model list is fil
 chosen harness can run. A per-message model override that the session's harness cannot run is
 rejected with an error rather than silently replaced.
 
-An **installation default** Anthropic account only takes effect on Claude Agent sessions. OpenCode,
-bot and automation sessions on OpenCode keep using the API key, so setting a default never breaks
-sessions that cannot use it.
+Claude accounts are personal: each one is usable only by the member who connected it, and each
+member sets their own default. A member's default Anthropic account only takes effect on their
+Claude Agent sessions. OpenCode, bot and automation sessions on OpenCode keep using the API key, so
+setting a default never breaks sessions that cannot use it.
 
 ### Linear sessions
 
@@ -66,10 +67,11 @@ at every global or repository level that explicitly selects Claude Agent. Settin
 model does not repair a repository's explicit Claude Agent selection. Alternatively, switch that
 level to OpenCode, or remove the repository harness override to inherit the global settings.
 
-Linear sessions are unattended, so on Claude Agent they follow the **Automated authentication**
-policy: with a default Claude account and that policy on **Use default**, Linear usage draws on the
-connected subscription; otherwise it uses `ANTHROPIC_API_KEY`. Switching the setting affects only
-new sessions; follow-ups on an existing issue session keep the harness it was created with.
+Linear sessions are unattended, so on Claude Agent they follow the triggering person's Bots and API
+tokens setting: if that person has a default Claude account and the setting is Use my default
+account, Linear usage draws on their own subscription; otherwise it uses `ANTHROPIC_API_KEY`.
+Switching the setting affects only new sessions; follow-ups on an existing issue session keep the
+harness it was created with.
 
 ### Slack sessions
 
@@ -111,11 +113,11 @@ A `!reasoning`-only follow-up keeps the thread's session model, as a follow-up w
 even if an administrator has since disabled that model. The thread's harness was chosen to run that
 model, so the follow-up always runs.
 
-Slack sessions are unattended, so on Claude Agent they follow the **Automated authentication**
-policy. With a default Claude account and that policy on **Use default**, Slack usage draws on the
-connected subscription. With **No account (API key)**, it uses `ANTHROPIC_API_KEY`. This also
-applies when a user picks Claude Agent in App Home while the workspace harness is OpenCode, so set
-**No account (API key)** to keep all Slack sessions on the key.
+Slack sessions are unattended, so on Claude Agent they follow the sending person's Bots and API
+tokens setting. If that person has a default Claude account and the setting is Use my default
+account, Slack usage draws on their own subscription. With Use the API key, it uses
+`ANTHROPIC_API_KEY`. This also applies when a user picks Claude Agent in App Home while the
+workspace harness is OpenCode.
 
 If the bot cannot read the Slack settings, it treats the workspace harness as OpenCode; a user's App
 Home harness choice still applies. An Anthropic model on OpenCode needs `ANTHROPIC_API_KEY`, so a
@@ -139,7 +141,7 @@ image is rebuilt.
 ### Step 1: Connect a Claude account
 
 1. Open **Settings > Provider Accounts**.
-2. Choose **Add account > Claude**.
+2. Choose Connect > Claude. The account is yours alone; nobody else can run sessions on it.
 3. Either:
    - **Authorize in the browser** (the default): open the Anthropic consent page, grant access with
      the scope `user:inference`, copy the code Anthropic displays, and paste it back into the
@@ -153,8 +155,8 @@ the browser.
 
 A slot connected by **browser authorization** records the Claude account that granted it, when
 Anthropic returns an account id with the token. One Claude account has at most one slot: authorizing
-the same account again from **Add account** does not create a duplicate, it reconnects the existing
-slot and replaces its stored credential (a disabled slot is refused instead; enable or reconnect it
+the same account again from Connect does not create a duplicate, it reconnects the existing slot and
+replaces its stored credential (a disabled slot is refused instead; enable or reconnect it
 explicitly), and a reconnect from a different Claude account is refused. A slot connected by
 **pasting a setup token** has no identity: Open-Inspect cannot tell two pasted tokens apart and does
 not de-duplicate them. A pasted slot adopts an identity the first time it is reconnected in the
@@ -166,10 +168,11 @@ replaces what Open-Inspect stores for that slot; it does not revoke the previous
 
 ### Step 2: Configure defaults
 
-Choose **Make default** on the Anthropic account in **Settings > Provider Accounts** if unattended
-Claude Agent sessions should use the subscription. Under **Automated sessions**, set **Automated
-authentication** to **No account (API key)** to keep automations on the platform key while
-interactive sessions pick the account.
+Your first connected Claude account becomes your default. Under Your defaults in Settings > Provider
+Accounts, set Bot sessions to Use the API key to keep the Slack, GitHub, and Linear sessions you
+trigger on the platform key while your interactive sessions use the account. Automations use the API
+key unless you pin one of your own accounts on an automation you own personally; team-owned
+automations always use the API key.
 
 ### Step 3: Create a Claude Agent session
 
@@ -239,11 +242,10 @@ expires it or you revoke it. To revoke:
    token (browser authorization or `claude setup-token`) and **Reconnect** the slot: from then on
    only the new token is handed out, and bound sessions carry on. If the slot is being retired,
    **Disable** it (or **Archive** it and create a new slot later; an archived slot cannot be
-   reconnected). The provider's default account, which is what a single connected account becomes,
-   cannot be disabled or archived: reconnect it in place, or choose **Make default** on another
-   account first. Either way, sessions with a running sandbox keep the old token until that sandbox
-   exits; stop those sessions from the session page if you want that sooner. The control-plane log
-   lists every hand-out under `provider_credential.issued`.
+   reconnected). Disabling or archiving the slot removes it as its owner's default, and automations
+   pinned to it fail until they are changed. Either way, sessions with a running sandbox keep the
+   old token until that sandbox exits; stop those sessions from the session page if you want that
+   sooner. The control-plane log lists every hand-out under `provider_credential.issued`.
 2. At Anthropic, sign in to the subscription that minted the token and revoke it.
    `claude auth logout` on a workstation does **not** revoke an environment-supplied token, so use
    the account's connected-applications / API session management in the Claude console, or contact

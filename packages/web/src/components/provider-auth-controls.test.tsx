@@ -15,13 +15,16 @@ const account = {
   displayName: "Team ChatGPT",
   externalAccountId: "acct_public",
   status: "active" as const,
-  createdBy: null,
-  updatedBy: null,
+  ownerUserId: "user-1",
+  createdBy: "user-1",
+  updatedBy: "user-1",
   lastVerifiedAt: null,
   lastUsedAt: null,
   createdAt: 1,
   updatedAt: 1,
   archivedAt: null,
+  usable: true,
+  manageable: true,
 };
 
 describe("ProviderAuthControls menu", () => {
@@ -54,7 +57,7 @@ describe("ProviderAuthControls menu", () => {
       "true"
     );
     expect(screen.queryByText(/acct_public/)).not.toBeInTheDocument();
-    expect(screen.getByRole("menuitemradio", { name: "Use default" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitemradio", { name: "Your default" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("menuitemradio", { name: "No account" }));
     await waitFor(() => expect(onChange).toHaveBeenCalledWith({ mode: "api_key" }));
@@ -89,8 +92,6 @@ describe("ProviderAuthControls menu", () => {
           provider: "openai",
           providerAccountId: account.id,
           unattendedMode: "provider_account",
-          createdBy: null,
-          updatedBy: null,
           createdAt: 1,
           updatedAt: 1,
         }}
@@ -116,8 +117,6 @@ describe("ProviderAuthControls menu", () => {
           provider: "openai",
           providerAccountId: account.id,
           unattendedMode: "provider_account",
-          createdBy: null,
-          updatedBy: null,
           createdAt: 1,
           updatedAt: 1,
         }}
@@ -133,7 +132,7 @@ describe("ProviderAuthControls menu", () => {
     expect(screen.getByTitle("OpenAI")).toBeInTheDocument();
   });
 
-  it("shows the effective unattended API-key default", () => {
+  it("ignores the caller's default when unpinned means the API key", () => {
     render(
       <ProviderAuthControls
         provider="openai"
@@ -141,22 +140,69 @@ describe("ProviderAuthControls menu", () => {
         defaultValue={{
           provider: "openai",
           providerAccountId: account.id,
-          unattendedMode: "api_key",
-          createdBy: null,
-          updatedBy: null,
+          unattendedMode: "provider_account",
           createdAt: 1,
           updatedAt: 1,
         }}
-        policyLabel="Use defaults when each run starts"
-        unattended
+        policyLabel="Not pinned: API key"
+        unpinnedUsesApiKey
         onChange={vi.fn()}
       />
     );
 
-    expect(screen.getByRole("combobox")).toHaveTextContent(
-      "Use defaults when each run starts: No account"
+    expect(screen.getByRole("combobox")).toHaveTextContent("Not pinned: API key");
+    expect(screen.queryByText(/Team ChatGPT/)).toBeNull();
+  });
+
+  it("offers only the caller's own active accounts", async () => {
+    const othersAccount = {
+      ...account,
+      id: "c".repeat(32),
+      displayName: "Colleague ChatGPT",
+      ownerUserId: "user-2",
+      usable: false,
+    };
+    const disabledAccount = {
+      ...account,
+      id: "d".repeat(32),
+      displayName: "Old ChatGPT",
+      status: "disabled" as const,
+    };
+    render(
+      <ProviderAuthControls
+        variant="menu"
+        provider="openai"
+        accounts={[account, othersAccount, disabledAccount]}
+        onChange={vi.fn()}
+      />
     );
-    expect(screen.queryByText(/Use defaults when each run starts: Team ChatGPT/)).toBeNull();
+
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "OpenAI authentication options, Your default" }),
+      { button: 0, ctrlKey: false }
+    );
+    const authenticationMenu = await screen.findByRole("menuitem", {
+      name: "OpenAI authentication",
+    });
+    authenticationMenu.focus();
+    fireEvent.keyDown(authenticationMenu, { key: "ArrowRight" });
+
+    expect(await screen.findByRole("menuitemradio", { name: "Team ChatGPT" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitemradio", { name: "Colleague ChatGPT" })).toBeNull();
+    expect(screen.queryByRole("menuitemradio", { name: "Old ChatGPT" })).toBeNull();
+  });
+
+  it("names someone else's account as unavailable even if it is the selected value", () => {
+    render(
+      <ProviderAuthControls
+        provider="openai"
+        accounts={[{ ...account, ownerUserId: "user-2", usable: false }]}
+        value={{ mode: "provider_account", accountId: account.id }}
+        onChange={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole("combobox")).toHaveTextContent("Unavailable account");
   });
 
   it("labels an unavailable account in the standard selector", () => {
@@ -183,7 +229,7 @@ describe("ProviderAuthControls menu", () => {
       />
     );
     expect(
-      screen.getByRole("button", { name: "OpenAI authentication options, Use default" })
+      screen.getByRole("button", { name: "OpenAI authentication options, Your default" })
     ).toBeDisabled();
 
     rerender(
@@ -203,7 +249,7 @@ describe("ProviderAuthControls menu", () => {
       />
     );
     const trigger = screen.getByRole("button", {
-      name: "OpenAI authentication options, Use default",
+      name: "OpenAI authentication options, Your default",
     });
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
     const authenticationMenu = await screen.findByRole("menuitem", {
@@ -247,8 +293,6 @@ describe("ProviderAuthControls harness capabilities", () => {
           provider: "anthropic",
           providerAccountId: anthropicAccount.id,
           unattendedMode: "provider_account",
-          createdBy: null,
-          updatedBy: null,
           createdAt: 1,
           updatedAt: 1,
         }}
@@ -256,7 +300,7 @@ describe("ProviderAuthControls harness capabilities", () => {
       />
     );
 
-    expect(screen.getByRole("combobox")).toHaveTextContent("Use default: No account");
+    expect(screen.getByRole("combobox")).toHaveTextContent("Your default: No account");
     expect(
       screen.getByText(
         "OpenCode runs Anthropic on its API key; connected accounts are not offered."

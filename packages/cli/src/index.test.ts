@@ -97,6 +97,19 @@ describe("explainError on a refusal", () => {
     });
   });
 
+  it("relays a session's owner-only refusal without blaming the token", () => {
+    const refusal = new ControlPlaneError(
+      "POST /sessions/s1/prompt returned 403: Only Ada can steer this session. Start your own.",
+      403,
+      "http",
+      { code: "session_action_denied", reasonCode: "not_session_owner" }
+    );
+    expect(explainError(refusal, CONFIG, parseCommand(["send", "s1", "continue"]))).toEqual({
+      message: refusal.message,
+      code: EXIT_FAILED,
+    });
+  });
+
   it("states every command's requirement as the MCP tool it mirrors does", () => {
     expect(tokenRequirement("skills import")).toBe("skills.read and skills.manage");
     expect(tokenRequirement("show")).toBe("sessions.read");

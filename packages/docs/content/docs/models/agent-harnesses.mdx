@@ -57,11 +57,12 @@ All three harnesses emit the same session events (tokens, tool calls, steps, war
 | Resume after a sandbox restore | By session id                                                        | By session id                                                                                                                                                                                                                                      | By Codex thread id                                                                                    |
 | Personal MCP servers           | On runtime generation 80 or later                                    | On runtime generation 80 or later                                                                                                                                                                                                                  | Not loaded; each prompt records an `mcp` warning naming them                                          |
 
-<Callout type="info" title="Installation default Anthropic account">
-  A default Claude account set under Settings › Accounts (provider accounts) takes effect only on
-  Claude Agent sessions, including automations and Linear, Slack, and GitHub sessions configured for
-  Claude Agent. OpenCode sessions, and the bot and integration sessions that run on OpenCode, keep
-  using `ANTHROPIC_API_KEY`, so setting a default never breaks a session that cannot use it.
+<Callout type="info" title="Your default Anthropic account">
+  Claude accounts are personal. Your default Claude account, set under Settings › Accounts (provider
+  accounts), takes effect only on your Claude Agent sessions, including Linear, Slack, and GitHub
+  sessions you trigger that are configured for Claude Agent. Automations use it only when pinned.
+  OpenCode sessions, and the bot and integration sessions that run on OpenCode, keep using
+  `ANTHROPIC_API_KEY`, so setting a default never breaks a session that cannot use it.
 </Callout>
 
 ## Choose a harness in the composer

@@ -15,7 +15,13 @@ import {
 import { z } from "zod";
 import { UserStore } from "../db/user-store";
 import { SessionIndexStore } from "../db/session-index";
-import { checkSessionAccess } from "@open-inspect/shared";
+import { sessionAccessFields } from "../authorization/session-access-fields";
+import {
+  SESSION_OWNER_ONLY_REASON,
+  checkSessionAccess,
+  type SessionAccessRow,
+  type SessionViewer,
+} from "@open-inspect/shared";
 import { SessionCollaboratorStore } from "../db/session-collaborators";
 import { TeamMembershipStore } from "../db/team-memberships";
 import {
@@ -23,7 +29,7 @@ import {
   teamsEnforcementMode,
   viewerFromContext,
 } from "../authorization/session-admission";
-import { resolverDecides } from "../authorization/teams-enforcement";
+import { sessionOwnerOnlyRefusalMessage } from "../authorization/session-owner-only";
 import type { SubscriptionProviderId } from "@open-inspect/shared/types/provider-accounts";
 import { SessionInternalPaths, type SessionInternalPath } from "../session/contracts";
 import type { Env } from "../types";
@@ -169,6 +175,19 @@ async function handleParticipantProfiles(
   return Response.json({ profiles } satisfies SessionParticipantProfilesResponse);
 }
 
+/** Why this viewer may not interact with the session, or null when they may (or may not read). */
+async function interactionRestriction(
+  ctx: SessionRouteContext,
+  viewer: SessionViewer,
+  row: SessionAccessRow
+): Promise<string | null> {
+  if (viewer.kind !== "user") return null;
+  const decision = checkSessionAccess(viewer, row, "collaborate");
+  return !decision.allowed && decision.reason === SESSION_OWNER_ONLY_REASON
+    ? sessionOwnerOnlyRefusalMessage(ctx.db, row)
+    : null;
+}
+
 async function handleSessionSnapshot(
   _request: Request,
   env: Env,
@@ -198,18 +217,28 @@ async function handleSessionSnapshot(
   const collaborators =
     ctx.sessionAdmission?.row.collaboratorIds ??
     (await new SessionCollaboratorStore(ctx.db).listUserIds(sessionId));
-  const accessRow = { ...row, ownerUserId: row.userId ?? null, collaboratorIds: collaborators };
-  const sandboxAllowed = resolverDecides(teamsEnforcementMode(ctx, env), accessRow, "sandbox")
-    ? checkSessionAccess(viewer, accessRow, "sandbox").allowed
-    : ctx.authorization?.permissions.includes("sessions.sandbox_access");
-  const snapshot = sandboxAllowed ? parsed.data : redactSessionSnapshotSandboxAccess(parsed.data);
+  const accessRow = {
+    ...row,
+    ...sessionAccessFields(row),
+    collaboratorIds: collaborators,
+  };
+  const capabilities = effectiveSessionCapabilities(
+    viewer,
+    accessRow,
+    teamsEnforcementMode(ctx, env)
+  );
+  // Sandbox access is owner-only in every enforcement mode, so the capability decides it.
+  const snapshot = capabilities.canSandbox
+    ? parsed.data
+    : redactSessionSnapshotSandboxAccess(parsed.data);
   snapshot.session = {
     ...snapshot.session,
     ownerUserId: row.userId ?? null,
     ownerTeamId: row.ownerTeamId,
     visibility: row.visibility,
     collaborators: [...collaborators],
-    capabilities: effectiveSessionCapabilities(viewer, accessRow, teamsEnforcementMode(ctx, env)),
+    capabilities,
+    interactionRestriction: await interactionRestriction(ctx, viewer, accessRow),
   };
   const headers = new Headers(response.headers);
   headers.delete("Content-Length");
@@ -361,9 +390,8 @@ sessionRuntimeProxyRoutes.post(
   "/sessions/:id/stop",
   admit({
     ...GITHUB_USER_OR_SERVICE_ROUTE,
-    authorization: requireSession("lifecycle", {
-      actorlessGrants: [{ service: "linear-bot" }],
-    }),
+    // Stopping is interaction, so it is the owner's alone: a bot always stops as its actor.
+    authorization: requireSession("lifecycle"),
     // Lets a token stop the work it started; the grant must hold sessions.lifecycle.
     personalAccessTokens: "accept",
   }),

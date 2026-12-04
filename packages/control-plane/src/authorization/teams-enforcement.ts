@@ -9,7 +9,10 @@ export function parseTeamsEnforcementMode(value: string | undefined): TeamsEnfor
   throw new Error(`Invalid TEAMS_ENFORCEMENT: ${value}`);
 }
 
-/** Private access and team-owned actions are never gated by the rollout mode. */
+/**
+ * Private access and team-owned actions are never gated by the rollout mode. Interaction is
+ * owner-only in every mode too; `sessionInteractionDenial` adds that on the legacy path.
+ */
 export function resolverDecides(
   mode: TeamsEnforcementMode,
   row: Pick<SessionAccessRow, "ownerTeamId" | "visibility">,

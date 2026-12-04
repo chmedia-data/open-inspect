@@ -20,9 +20,11 @@ import {
   PromptQueueFullError,
   HarnessModelIncompatibleError,
   PromptRequestConflictError,
+  SessionOwnerOnlyError,
   SessionNotPromptableError,
   SandboxPromptBlockedError,
 } from "../../message-queue";
+import { sessionOwnerOnlyBody } from "../../../authorization/session-owner-only";
 
 /**
  * HTTP boundary for the prompt/event/artifact/message/trace endpoints: parses
@@ -75,6 +77,9 @@ export class MessagesHandler {
           { error: error.message, code: "PROMPT_REQUEST_CONFLICT" },
           { status: 409 }
         );
+      }
+      if (error instanceof SessionOwnerOnlyError) {
+        return Response.json(sessionOwnerOnlyBody(error.message), { status: 403 });
       }
       log.error("handleEnqueuePrompt error", {
         error: error instanceof Error ? error : String(error),

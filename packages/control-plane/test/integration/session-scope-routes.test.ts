@@ -177,7 +177,7 @@ describe("session scope routes", () => {
     expect(audit?.count).toBe(0);
   });
 
-  it("refuses private without an owner and lets a collaborator remove only themselves", async () => {
+  it("refuses private without an owner, keeps a collaborator read-only, and lets them remove only themselves", async () => {
     await session("unowned", undefined, null);
     const denied = await request("/sessions/unowned/visibility", "PUT", { visibility: "private" });
     expect(denied.status).toBe(400);
@@ -187,6 +187,8 @@ describe("session scope routes", () => {
     expect(
       (await request("/sessions/root/visibility", "PUT", { visibility: "private" })).status
     ).toBe(200);
+    const ownerOnlyMessage =
+      "Only Integration Browser User can steer this session. Start your own.";
     const snapshot = await request("/sessions/root", "GET", undefined, COLLABORATOR);
     expect(snapshot.status).toBe(200);
     expect(await snapshot.json()).toMatchObject({
@@ -194,7 +196,22 @@ describe("session scope routes", () => {
         ownerTeamId: null,
         visibility: "private",
         collaborators: [COLLABORATOR],
-        capabilities: { canRead: true, canCollaborate: true, canManageCollaborators: false },
+        capabilities: {
+          canRead: true,
+          canCollaborate: false,
+          canManageLifecycle: false,
+          canSandbox: false,
+          canManageCollaborators: false,
+        },
+        interactionRestriction: ownerOnlyMessage,
+      },
+    });
+    const ownerSnapshot = await request("/sessions/root");
+    expect(ownerSnapshot.status).toBe(200);
+    expect(await ownerSnapshot.json()).toMatchObject({
+      session: {
+        capabilities: { canRead: true, canCollaborate: true, canSandbox: true },
+        interactionRestriction: null,
       },
     });
     expect(await (await request("/sessions", "GET", undefined, COLLABORATOR)).json()).toMatchObject(
@@ -203,11 +220,23 @@ describe("session scope routes", () => {
           expect.objectContaining({
             id: "root",
             visibility: "private",
-            capabilities: expect.objectContaining({ canRead: true, canCollaborate: true }),
+            capabilities: expect.objectContaining({ canRead: true, canCollaborate: false }),
           }),
         ]),
       }
     );
+    const prompt = await request(
+      "/sessions/root/prompt",
+      "POST",
+      { content: "hello" },
+      COLLABORATOR
+    );
+    expect(prompt.status).toBe(403);
+    expect(await prompt.json()).toEqual({
+      error: ownerOnlyMessage,
+      code: "session_action_denied",
+      reason_code: "not_session_owner",
+    });
     expect(
       (await request(`/sessions/root/collaborators/${OWNER}`, "DELETE", undefined, COLLABORATOR))
         .status

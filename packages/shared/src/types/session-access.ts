@@ -30,7 +30,8 @@ export type AccessDenialReason =
   | "private"
   | "missing_permission"
   | "not_owner_or_lead"
-  | "not_collaborator";
+  /** Interaction (prompting, the sandbox, lifecycle) is the session owner's alone. */
+  | "not_session_owner";
 export type AuditObligation = "session.private_break_glass";
 export type AccessDecision =
   { allowed: true; audit?: AuditObligation } | { allowed: false; reason: AccessDenialReason };
@@ -52,7 +53,97 @@ export interface SessionAccessRow {
   ownerUserId: string | null;
   ownerTeamId: string | null;
   visibility: SessionVisibility;
+  /** Explicit read grants on a private session. They never grant interaction. */
   collaboratorIds: readonly string[];
+  /** The automation whose run created the session (or its ancestor), or null. */
+  automationId: string | null;
+  /**
+   * Whether any of the session's providers is bound to a subscription account. A seat is its
+   * holder's alone, so such a session is never shared with a team: only its owner may interact.
+   */
+  providerAccountBound: boolean;
+}
+
+type InteractionRow = Pick<
+  SessionAccessRow,
+  "ownerUserId" | "ownerTeamId" | "automationId" | "providerAccountBound"
+>;
+
+/** The denial reason, and the API `reason_code`, for interaction by anyone but the owner. */
+export const SESSION_OWNER_ONLY_REASON = "not_session_owner" satisfies AccessDenialReason;
+
+/**
+ * Whether the session is a run of a team-owned automation. Such runs always run on API keys,
+ * never on a person's seat, which is what lets its owning team's members share interaction.
+ */
+export function isTeamAutomationSession(
+  row: Pick<SessionAccessRow, "ownerTeamId" | "automationId">
+): boolean {
+  return row.ownerTeamId !== null && row.automationId !== null;
+}
+
+/**
+ * Whether members of the owning team share interaction with the session's owner: a team-owned
+ * automation's run that is bound to no subscription account. A run bound to one, which only a
+ * legacy pin could have produced, is its owner's alone, like any other session.
+ */
+export function sharesTeamInteraction(row: InteractionRow): boolean {
+  return isTeamAutomationSession(row) && !row.providerAccountBound;
+}
+
+/** Actions that interact with a session: prompting, the sandbox, and lifecycle. Owner-only. */
+export const SESSION_INTERACTION_ACTIONS: ReadonlySet<SessionAction> = new Set([
+  "collaborate",
+  "lifecycle",
+  "sandbox",
+]);
+
+/**
+ * The owner-only refusal for a person interacting with someone else's session, or null. It holds
+ * in every enforcement mode, on top of whatever permission check that mode applies; a service
+ * principal acts on its signed route grant and is never refused here.
+ */
+export function sessionInteractionDenial(
+  viewer: SessionViewer,
+  row: InteractionRow,
+  action: SessionAction
+): AccessDecision | null {
+  if (viewer.kind !== "user" || !SESSION_INTERACTION_ACTIONS.has(action)) return null;
+  return isSessionInteractor(viewer.userId, row, viewer.memberships)
+    ? null
+    : deny(SESSION_OWNER_ONLY_REASON);
+}
+
+/**
+ * Whether `userId` may interact with the session (prompt it, open its sandbox, stop or archive
+ * it): its owner, or on a team-owned automation's run on API keys a member of the owning team.
+ * Everyone who may read a session can still read it; administrators get no exception.
+ */
+export function isSessionInteractor(
+  userId: string | null,
+  row: InteractionRow,
+  memberships: ReadonlyMap<string, TeamRole>
+): boolean {
+  if (userId === null) return false;
+  if (row.ownerUserId !== null && row.ownerUserId === userId) return true;
+  return sharesTeamInteraction(row) && row.ownerTeamId !== null && memberships.has(row.ownerTeamId);
+}
+
+/**
+ * Why someone other than the owner may not steer a session: the reply bots post, the refusal the
+ * API returns, and the reason the web app shows. Names the person who started it when known.
+ */
+export function sessionOwnerOnlyMessage(owner: {
+  ownerDisplayName: string | null;
+  teamAutomation: boolean;
+}): string {
+  if (owner.teamAutomation) {
+    return "Only members of the team that owns this automation can steer this session. Start your own.";
+  }
+  const name = owner.ownerDisplayName?.trim();
+  return name
+    ? `Only ${name} can steer this session. Start your own.`
+    : "Only the person who started this session can steer it. Start your own.";
 }
 
 export interface SessionCapabilities {
@@ -90,6 +181,19 @@ type ActionRule<F extends Facts> =
       reason?: never;
     };
 
+/**
+ * The owner-only refusal in a control plane error response, or null for any other failure. Route
+ * admission and the session itself both answer `403 { error, reason_code: "not_session_owner" }`,
+ * with `error` ready to show to the person who was refused.
+ */
+export function sessionOwnerOnlyRefusal(status: number, body: unknown): string | null {
+  if (status !== 403 || typeof body !== "object" || body === null) return null;
+  const { error, reason_code: reasonCode } = body as { error?: unknown; reason_code?: unknown };
+  return reasonCode === SESSION_OWNER_ONLY_REASON && typeof error === "string" && error.length > 0
+    ? error
+    : null;
+}
+
 function permit(audit?: AuditObligation): AccessDecision {
   return audit ? { allowed: true, audit } : { allowed: true };
 }
@@ -120,6 +224,7 @@ interface SessionFacts extends Facts {
   isAdmin: boolean;
   isWsOwner: boolean;
   breakGlass: boolean;
+  isInteractor: boolean;
 }
 
 function sessionFacts(viewer: UserViewer, row: SessionAccessRow): SessionFacts {
@@ -144,6 +249,7 @@ function sessionFacts(viewer: UserViewer, row: SessionAccessRow): SessionFacts {
     isAdmin,
     isWsOwner,
     breakGlass: isPrivate && isWsOwner && !isOwner && !isCollaborator,
+    isInteractor: isSessionInteractor(viewer.userId, row, viewer.memberships),
   };
 }
 
@@ -162,23 +268,29 @@ function readGate(facts: SessionFacts): AccessDecision | null {
   return null;
 }
 
-const participant = (facts: SessionFacts) =>
-  !facts.isPrivate || facts.isOwner || facts.isCollaborator;
+// A break-glass read never carries interaction, even for a member of a team automation's team.
+const interactor = (facts: SessionFacts) => facts.isInteractor && !facts.breakGlass;
 const privileged = (facts: SessionFacts) =>
   facts.isOwner || facts.teamRole === "lead" || facts.isAdmin;
 const ownerOrWsOwner = (facts: SessionFacts) => facts.isOwner || facts.isWsOwner;
 
 const SESSION_RULES = {
+  // Interaction is the owner's alone (or a team automation's team's): reading stays open to
+  // everyone the read gate admits, administrators and collaborators included.
   collaborate: {
     permission: "sessions.collaborate",
-    when: participant,
-    reason: "not_collaborator",
+    when: interactor,
+    reason: SESSION_OWNER_ONLY_REASON,
   },
-  lifecycle: { permission: "sessions.lifecycle" },
+  lifecycle: {
+    permission: "sessions.lifecycle",
+    when: interactor,
+    reason: SESSION_OWNER_ONLY_REASON,
+  },
   sandbox: {
     permission: "sessions.sandbox_access",
-    when: participant,
-    reason: "not_collaborator",
+    when: interactor,
+    reason: SESSION_OWNER_ONLY_REASON,
   },
   delete: { permission: "sessions.delete", when: privileged, reason: "not_owner_or_lead" },
   manageCollaborators: { when: ownerOrWsOwner, reason: "not_owner_or_lead" },

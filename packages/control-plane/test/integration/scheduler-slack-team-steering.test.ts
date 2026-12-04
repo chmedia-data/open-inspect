@@ -13,7 +13,7 @@ import { TeamChannelBindingStore } from "../../src/db/team-channel-bindings";
 import { TeamMembershipStore } from "../../src/db/team-memberships";
 import { createScheduler } from "../../src/scheduler/factory";
 import { cleanD1Tables } from "./cleanup";
-import { seedActiveUser } from "./helpers";
+import { seedActiveUser, waitForSandboxStatus } from "./helpers";
 import { fetchRuns, makeRunRow, seedRun } from "./run-helpers";
 import { assignCustomRole, seedTeam } from "./ownership-test-helpers";
 
@@ -42,13 +42,19 @@ function slackEvent(actor: string): SlackAutomationEvent {
   };
 }
 
+/** Sessions seeded by this file. Only requests to them are steering; others are new launches. */
+const seededSessionIds = new Set<string>();
+
 function createSteeringScheduler(mode: "off" | "shadow" | "on" = "shadow") {
   const requests = vi.fn(async (request: Request, _sessionId: string) => {
     expect(new URL(request.url).pathname).toBe("/internal/prompt");
     return Response.json({ messageId: "msg-steering", status: "queued" });
   });
   const schedulerEnv = createCloudflareEnv({ ...env, TEAMS_ENFORCEMENT: mode });
-  schedulerEnv.SESSION = (sessionId, request) => requests(request, sessionId);
+  const launch = schedulerEnv.SESSION;
+  // A refused reply may fire as a new trigger, whose session is real.
+  schedulerEnv.SESSION = (sessionId, request) =>
+    seededSessionIds.has(sessionId) ? requests(request, sessionId) : launch(sessionId, request);
   return { scheduler: createScheduler(env.DB, schedulerEnv, { submit() {} }), requests };
 }
 
@@ -60,6 +66,7 @@ async function seedSteerableSession(
 ) {
   const automationId = `auto-${sessionId}`;
   const now = Date.now();
+  seededSessionIds.add(sessionId);
   await env.DB.prepare(
     `INSERT INTO automations
        (id, owner_team_id, name, instructions, trigger_type, model, created_by, user_id,
@@ -125,6 +132,7 @@ async function expectOriginalRunOnly(automationId: string) {
 
 describe("Scheduler Slack team steering (real D1)", () => {
   beforeEach(async () => {
+    seededSessionIds.clear();
     await cleanD1Tables();
     for (const userId of [SESSION_OWNER, MEMBER, WORKSPACE_OWNER]) {
       await seedActiveUser(userId);
@@ -174,9 +182,9 @@ describe("Scheduler Slack team steering (real D1)", () => {
   );
 
   it.each(["off", "shadow", "on"] as const)(
-    "preserves workspace collaboration-only steering in %s mode",
+    "refuses a workspace collaborator's steering and fires the reply as a new trigger in %s mode",
     async (mode) => {
-      const { automationId, invocationId } = await seedSteerableSession(
+      const { automationId, sessionId } = await seedSteerableSession(
         "session-steering",
         null,
         "workspace"
@@ -188,13 +196,29 @@ describe("Scheduler Slack team steering (real D1)", () => {
       await assignCustomRole(MEMBER, ["sessions.collaborate"]);
       const { scheduler, requests } = createSteeringScheduler(mode);
       const result = await scheduler.event(slackEvent(MEMBER));
-      expect(result).toEqual(
-        mode === "on"
-          ? { triggered: 0, skipped: 1, steered: 0, invocationIds: [] }
-          : { triggered: 0, skipped: 0, steered: 1, invocationIds: [invocationId] }
+      // Only the session's owner may steer it, whatever the member's permissions.
+      expect(requests).not.toHaveBeenCalled();
+      if (mode === "on") {
+        expect(result).toEqual({ triggered: 0, skipped: 1, steered: 0, invocationIds: [] });
+        await expectOriginalRunOnly(automationId);
+        return;
+      }
+      // The member may read the session, so the refused reply is evaluated as a new trigger,
+      // which runs as the automation's owner.
+      expect(result).toMatchObject({ triggered: 1, skipped: 0, steered: 0 });
+      const runs = await fetchRuns(automationId);
+      expect(runs).toHaveLength(2);
+      const replacement = runs.find((run) => run.session_id !== sessionId)!;
+      expect(result.invocationIds).toEqual([replacement.invocation_id]);
+      expect(replacement.session_id).toBeTruthy();
+      const owner = await env.DB.prepare("SELECT user_id FROM sessions WHERE id = ?")
+        .bind(replacement.session_id)
+        .first<{ user_id: string }>();
+      expect(owner?.user_id).toBe(SESSION_OWNER);
+      await waitForSandboxStatus(
+        env.SESSION.get(env.SESSION.idFromName(replacement.session_id!)),
+        "failed"
       );
-      expect(requests).toHaveBeenCalledTimes(mode === "on" ? 0 : 1);
-      await expectOriginalRunOnly(automationId);
     }
   );
 
@@ -269,11 +293,13 @@ describe("Scheduler Slack team steering (real D1)", () => {
     }
   );
 
-  it("audits Owner break-glass without steering or replacement firing", async () => {
+  it("audits Owner break-glass and never lets it steer a private team automation run", async () => {
     const { automationId, sessionId } = await seedSteerableSession();
     const { scheduler, requests } = createSteeringScheduler("off");
     const result = await scheduler.event(slackEvent(WORKSPACE_OWNER));
-    expect(result).toEqual({ triggered: 0, skipped: 1, steered: 0, invocationIds: [] });
+    // Break-glass reads a private session; it never steers one, even for a member of the
+    // automation's team, who could not read this run without it.
+    expect(result.steered).toBe(0);
     expect(requests).not.toHaveBeenCalled();
     const audits = await env.DB.prepare(
       "SELECT principal_kind, actor_user_id_snapshot, resource_id, team_id FROM authorization_audit_events WHERE action = 'session.private_break_glass'"
@@ -286,7 +312,16 @@ describe("Scheduler Slack team steering (real D1)", () => {
         team_id: SESSION_TEAM,
       },
     ]);
-    await expectOriginalRunOnly(automationId);
+    // A reply refused for someone who may read the session is evaluated as a new trigger, so a
+    // replacement run may fire. Keep any one's sandbox spawn inside the test.
+    for (const run of await fetchRuns(automationId)) {
+      if (run.session_id && run.session_id !== sessionId) {
+        await waitForSandboxStatus(
+          env.SESSION.get(env.SESSION.idFromName(run.session_id)),
+          "failed"
+        );
+      }
+    }
   });
 
   it("checks denied, allowed, and foreign-team candidates independently", async () => {

@@ -182,6 +182,8 @@ describe("cross-reader D1 session visibility", () => {
           ownerTeamId: null,
           visibility: "private",
           collaboratorIds: [],
+          automationId: null,
+          providerAccountBound: false,
         },
         "read"
       )

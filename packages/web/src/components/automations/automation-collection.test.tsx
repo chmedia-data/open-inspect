@@ -26,6 +26,9 @@ vi.mock("@/hooks/use-automations", () => ({ useAutomations: mocks.useAutomations
 vi.mock("@/hooks/use-current-user-authorization", () => ({
   useCurrentUserAuthorization: () => ({ hasPermission: () => mocks.canCreate }),
 }));
+vi.mock("@/lib/auth-session", () => ({
+  useAuthSession: () => ({ data: null, status: "loading" }),
+}));
 vi.mock("@/hooks/use-teams", () => ({ useMeTeams: () => mocks.membership }));
 vi.mock("@/hooks/use-environments", () => ({ useEnvironments: () => ({ environments: [] }) }));
 vi.mock("@/lib/browser-api-fetch", () => ({ browserApiFetch: vi.fn() }));

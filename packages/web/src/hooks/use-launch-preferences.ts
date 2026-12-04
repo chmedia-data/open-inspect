@@ -14,7 +14,7 @@ import {
   type ValidModel,
 } from "@open-inspect/shared/models";
 import type {
-  ModelProviderAccount,
+  ModelProviderAccountListItem,
   ModelProviderSelections,
   ProviderAuthSelection,
   SubscriptionProviderId,
@@ -69,7 +69,8 @@ export interface LaunchPreferencesInput {
     loading: boolean;
   };
   providerAccounts: {
-    accounts: ModelProviderAccount[];
+    /** The caller's view of accounts; pins to accounts the caller cannot use are dropped. */
+    accounts: ModelProviderAccountListItem[];
     loading: boolean;
   };
 }

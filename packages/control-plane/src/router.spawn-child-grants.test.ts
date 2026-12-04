@@ -79,7 +79,7 @@ describe("handleSpawnChild repository grants", () => {
     vi.spyOn(SessionIndexStore.prototype, "get").mockResolvedValue({
       id: parentId,
       title: null,
-      userId: null,
+      userId: "canonical-user-123",
       repoOwner: spawnContext.repoOwner,
       repoName: spawnContext.repoName,
       model: spawnContext.model,

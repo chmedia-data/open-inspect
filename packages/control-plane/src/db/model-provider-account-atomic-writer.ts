@@ -47,6 +47,8 @@ export interface CreateAccountWithCredentialInput {
   provider: ModelProviderId;
   displayName: string;
   externalAccountId: string | null;
+  /** The connecting user, who owns the new account. */
+  ownerUserId: string;
   actorId: string;
   now: number;
   credential: Pick<
@@ -132,12 +134,7 @@ export class D1ModelProviderAccountAtomicWriter implements ModelProviderAccountA
     await this.db.batch([
       accountStatement,
       credentialStatement,
-      this.defaults.bindSetForFirstActiveAccount(
-        input.id,
-        input.provider,
-        input.actorId,
-        input.now
-      ),
+      this.defaults.bindSetIfMissing(input.ownerUserId, input.id, input.provider, input.now),
     ]);
     const account = await this.accounts.getById(input.id);
     if (!account) throw new Error("Created provider account could not be read");
@@ -182,9 +179,9 @@ export class D1ModelProviderAccountAtomicWriter implements ModelProviderAccountA
       this.db
         .prepare(
           `INSERT INTO model_provider_accounts
-            (id, provider, display_name, external_account_id, status, created_by, updated_by,
-             last_verified_at, created_at, updated_at)
-           SELECT ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?
+            (id, provider, display_name, external_account_id, status, owner_user_id, created_by,
+             updated_by, last_verified_at, created_at, updated_at)
+           SELECT ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?
            WHERE EXISTS (${authorizationGuard})
              AND NOT EXISTS (SELECT 1 FROM model_provider_accounts
                WHERE provider = ? AND external_account_id = ? AND archived_at IS NULL)`
@@ -194,6 +191,7 @@ export class D1ModelProviderAccountAtomicWriter implements ModelProviderAccountA
           input.authorization.provider,
           input.authorization.displayName,
           input.externalAccountId,
+          input.authorization.userId,
           input.authorization.userId,
           input.authorization.userId,
           input.now,
@@ -230,10 +228,10 @@ export class D1ModelProviderAccountAtomicWriter implements ModelProviderAccountA
         accountLifecycleVersion: 0,
         reconnectedExisting: false,
       }),
-      this.defaults.bindSetForFirstActiveAccount(
+      this.defaults.bindSetIfMissing(
+        input.authorization.userId,
         input.accountId,
         input.authorization.provider,
-        input.authorization.userId,
         input.now
       ),
     ]);
