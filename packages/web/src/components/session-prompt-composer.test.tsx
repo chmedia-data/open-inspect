@@ -71,6 +71,7 @@ function ComposerHarness({
   submitError = null,
   withSkill = false,
   blockedReason,
+  restriction = null,
   canManageLifecycle = true,
   harness = "opencode",
 }: {
@@ -82,6 +83,7 @@ function ComposerHarness({
   submitError?: string | null;
   withSkill?: boolean;
   blockedReason?: string;
+  restriction?: string | null;
   canManageLifecycle?: boolean;
   harness?: "opencode" | "claude";
 }) {
@@ -105,6 +107,7 @@ function ComposerHarness({
         draftLocked: isUploading,
         sendBlocked: connecting,
         blockedReason,
+        restriction,
         submitError,
         inputRef,
         onSubmit: vi.fn(),
@@ -240,6 +243,18 @@ describe("SessionPromptComposer", () => {
     expect(screen.getByText(/Session cost limit reached/)).toBeInTheDocument();
     expect(screen.getByTitle(/Send/)).toBeDisabled();
     expect(screen.getByDisplayValue("Continue later")).toBeEnabled();
+  });
+
+  it("disables the composer and says why when the session runs on someone else's account", () => {
+    const reason =
+      "This session runs on Ada's Claude account. Only they can prompt it. Start your own session.";
+    render(<ComposerHarness initialValue="Can I help?" restriction={reason} />);
+
+    expect(screen.getByText(reason)).toHaveAttribute("role", "status");
+    expect(screen.getByDisplayValue("Can I help?")).toBeDisabled();
+    expect(screen.getByTitle(/Send/)).toBeDisabled();
+    expect(screen.getByTitle("Attach images")).toBeDisabled();
+    expect(screen.getByRole("button", { name: /model and effort/i })).toBeDisabled();
   });
 
   it("offers pinned skills in the follow-up textarea", async () => {

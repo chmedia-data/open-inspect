@@ -2177,6 +2177,25 @@ describe("POST /events", () => {
       slackFetch.mockRestore();
     });
 
+    it("tells a collaborator in the thread that only the account's owner can prompt", async () => {
+      const slackFetch = mockSlackFetch();
+      const refusal =
+        "This session runs on Ada's Claude account. Only they can prompt it. Start your own session.";
+      const env = makeSessionEnv([], {
+        enabledModels: [anthropicModel],
+        prompt: { error: refusal, code: "PROVIDER_ACCOUNT_OWNER_ONLY" },
+        promptStatus: 403,
+      });
+      await seedThread(env, anthropicModel);
+
+      await deliver(env, { text: "<@B123> add coverage", ts: "333.444", thread_ts: "111.222" });
+
+      expect(promptFetchBodies(env.CONTROL_PLANE.fetch)).toHaveLength(1);
+      expect(postedTexts(slackFetch)).toEqual([refusal]);
+
+      slackFetch.mockRestore();
+    });
+
     it.each([
       ["an Anthropic thread", "anthropic/claude-sonnet-4-6", "!reasoning high "],
       ["a GPT thread", "openai/gpt-6.2-sol", "!reasoning high "],

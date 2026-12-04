@@ -86,7 +86,10 @@ describe("stored provider secret delivery", () => {
     const now = Date.now();
     await seedAnthropicAccount(now);
     const sessionName = `issuance-${now}`;
-    const { stub } = await initNamedSession(sessionName, { providerAuth: anthropicSessionAuth() });
+    const { stub } = await initNamedSession(sessionName, {
+      userId: PROVIDER_ACCOUNT_OWNER_ID,
+      providerAuth: anthropicSessionAuth(),
+    });
     await seedSandboxAuth(stub, { authToken: "sandbox-token", sandboxId: "sandbox-1" });
 
     const response = await fetchRuntimeCredential(sessionName, "sandbox-token", "sandbox-1");
@@ -105,7 +108,10 @@ describe("stored provider secret delivery", () => {
     const now = Date.now();
     await seedAnthropicAccount(now);
     const sessionName = `issuance-access-token-${now}`;
-    const { stub } = await initNamedSession(sessionName, { providerAuth: anthropicSessionAuth() });
+    const { stub } = await initNamedSession(sessionName, {
+      userId: PROVIDER_ACCOUNT_OWNER_ID,
+      providerAuth: anthropicSessionAuth(),
+    });
     await seedSandboxAuth(stub, { authToken: "sandbox-token", sandboxId: "sandbox-1" });
 
     const response = await routeRequest(
@@ -121,11 +127,30 @@ describe("stored provider secret delivery", () => {
     expect(await response.text()).not.toContain("sk-ant-oat01");
   });
 
+  it("refuses a session whose creator does not own the bound account", async () => {
+    const now = Date.now();
+    await seedAnthropicAccount(now);
+    const sessionName = `issuance-not-creators-${now}`;
+    const { stub } = await initNamedSession(sessionName, {
+      userId: "someone-else",
+      providerAuth: anthropicSessionAuth(),
+    });
+    await seedSandboxAuth(stub, { authToken: "sandbox-token", sandboxId: "sandbox-1" });
+
+    const response = await fetchRuntimeCredential(sessionName, "sandbox-token", "sandbox-1");
+
+    expect(response.status).toBe(403);
+    expect(await response.text()).not.toContain("sk-ant-oat01");
+  });
+
   it("refuses a caller that names another sandbox", async () => {
     const now = Date.now();
     await seedAnthropicAccount(now);
     const sessionName = `issuance-wrong-sandbox-${now}`;
-    const { stub } = await initNamedSession(sessionName, { providerAuth: anthropicSessionAuth() });
+    const { stub } = await initNamedSession(sessionName, {
+      userId: PROVIDER_ACCOUNT_OWNER_ID,
+      providerAuth: anthropicSessionAuth(),
+    });
     await seedSandboxAuth(stub, { authToken: "sandbox-token", sandboxId: "sandbox-1" });
 
     const response = await fetchRuntimeCredential(sessionName, "sandbox-token", "sandbox-other");
@@ -156,6 +181,7 @@ describe("stored provider secret delivery", () => {
       .run();
     const sessionName = `issuance-openai-${now}`;
     const { stub } = await initNamedSession(sessionName, {
+      userId: PROVIDER_ACCOUNT_OWNER_ID,
       providerAuth: [
         {
           provider: "openai",
@@ -182,7 +208,10 @@ describe("stored provider secret delivery", () => {
     const now = Date.now();
     await seedAnthropicAccount(now, now + 60_000);
     const sessionName = `issuance-expired-${now}`;
-    const { stub } = await initNamedSession(sessionName, { providerAuth: anthropicSessionAuth() });
+    const { stub } = await initNamedSession(sessionName, {
+      userId: PROVIDER_ACCOUNT_OWNER_ID,
+      providerAuth: anthropicSessionAuth(),
+    });
     await seedSandboxAuth(stub, { authToken: "sandbox-token", sandboxId: "sandbox-1" });
 
     const response = await fetchRuntimeCredential(sessionName, "sandbox-token", "sandbox-1");
@@ -213,7 +242,10 @@ describe("stored provider secret delivery", () => {
     const now = Date.now();
     await seedAnthropicAccount(now);
     const sessionName = `issuance-disable-${now}`;
-    const { stub } = await initNamedSession(sessionName, { providerAuth: anthropicSessionAuth() });
+    const { stub } = await initNamedSession(sessionName, {
+      userId: PROVIDER_ACCOUNT_OWNER_ID,
+      providerAuth: anthropicSessionAuth(),
+    });
     await seedSandboxAuth(stub, { authToken: "sandbox-token", sandboxId: "sandbox-1" });
     expect((await fetchRuntimeCredential(sessionName, "sandbox-token", "sandbox-1")).status).toBe(
       200

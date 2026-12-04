@@ -41,6 +41,7 @@ A connected account belongs to the person who connected it, and only that person
 - The owner is fixed when the account is connected and cannot be changed or transferred. To move a subscription to someone else, archive the account and let the new holder connect it.
 - An account cannot be connected twice. If another member already connected the same provider identity, connecting it fails with `This provider account is already connected by another member`.
 - Administrators can see and stop other people's accounts, but cannot run sessions on them.
+- A session that runs on a connected account accepts prompts only from that account's owner. See [Who can prompt a session](#who-can-prompt-a-session).
 
 ## Permissions
 
@@ -167,6 +168,23 @@ When you create a session with an OpenAI, xAI, or Anthropic model, the composer'
 
 The choice is fixed when the session is created. A harness that cannot use accounts for the provider offers none: on OpenCode the Anthropic control reads `OpenCode runs Anthropic on its API key; connected accounts are not offered.`
 
+## Who can prompt a session
+
+A session that runs on a connected account for any provider accepts prompts only from the account's owner, who is also the session's creator. Everyone else who can open the session can still read it, but their prompt is refused with:
+
+```text
+This session runs on <owner>'s <subscription> account. Only they can prompt it. Start your own session.
+```
+
+The rule applies to every way a prompt reaches an existing session:
+
+- The web app shows the composer disabled, with that reason in place of the send button's usual state.
+- Slack and Linear follow-ups from anyone but the owner get the same message in the thread. A Slack reply that would steer an automation's session is refused the same way and is then evaluated as a new trigger.
+- `oi send` and the MCP server's `send_prompt` return the refusal with the code `PROVIDER_ACCOUNT_OWNER_ONLY`.
+- GitHub review feedback is never queued into such a session, because review feedback is no member's own prompt.
+
+Sessions where every provider runs on its API key stay collaborative. The control plane also refuses to hand a session's account credential to its sandbox unless the session's creator owns the account.
+
 ## Select authentication per automation
 
 Automations run on API keys unless you pin an account. The automation editor's Provider authentication section has a control for every subscription provider:
@@ -176,6 +194,13 @@ Automations run on API keys unless you pin an account. The automation editor's P
 - Team-owned automations run on API keys only. A subscription account belongs to one person, so it cannot be pinned to a team's automation, and saving one with an account pin fails with `Team-owned automations run on API keys only; a subscription account belongs to one person`.
 
 Pins are retained when the configured model changes and apply only to future sessions. Switching the automation's harness drops any pin the new harness cannot honor. See [Your first automation](/automations/first-automation).
+
+A pin acts as its owner, the same way a personal MCP server does, so a pinned automation is locked to its owner:
+
+- Only the owner, signed in as themselves, can pin an account. An administrator editing someone else's automation cannot pin any account to it, their own included; the request fails with `provider_account_owner_only`.
+- While an account is pinned, only the owner can edit the automation. Anyone else, administrators included, gets `automation_owner_locked`, but can still pause, resume, or delete it.
+- The executor cannot change while an account is pinned. The owner switches the provider to API key first.
+- A run that someone else triggers manually runs every provider on its API key, never on the owner's account, just as it runs without the owner's personal MCP servers.
 
 ## What account mode does to the sandbox
 
@@ -237,12 +262,23 @@ Provider accounts used to be installation-wide, with one workspace default per p
 - Accounts with no recorded creator were disabled. They are usable by no one, show Owner: No owner, cannot be enabled again, and can only be archived. The subscription holder can connect the subscription again as their own account.
 - Each workspace default became the default of the member who connected that account.
 - Automation pins were kept only where the automation is owned by a person (no owning team) who also owns the pinned account. Every other pin, including every pin on a team-owned automation, was switched to the API key.
+- Every session bound to an account that its creator does not own was deleted, together with its index entries, collaborators, and pull request links. That includes sessions on an account with no recorded creator and sessions with no recorded creator at all. Such sessions ran on a seat that was not their creator's, so they were removed rather than repaired. Sessions on API keys or legacy scoped OAuth, and sessions on their creator's own account, were kept. A child of a deleted session was kept and detached from it.
+- Custom roles that held `provider_accounts.read` or `provider_accounts.manage` were also granted `provider_accounts.manage_own`, so their members can connect their own accounts.
+
+<Callout type="warn" title="Seats an administrator connected for someone else">
+  An account is owned by whoever connected it. If an administrator connected another person's
+  subscription, the administrator now owns that seat, and the seat holder cannot run sessions on it.
+  Before the seat holder reconnects the subscription as their own, an administrator must archive
+  that account: the same provider identity cannot be connected twice.
+</Callout>
 
 When two members are merged, the surviving member takes over the merged member's accounts. Where both had a default for the same provider, the surviving member's default is kept.
 
 ## Legacy scoped OAuth
 
-Sessions created before provider accounts can remain pinned to legacy scoped OpenAI or xAI OAuth stored as secrets. Both systems coexist: existing sessions keep their legacy binding, and a default affects only sessions created afterwards. When a new session has no explicit choice and its creator has no default, it keeps the legacy behavior, with the API key as the fallback when no legacy refresh token resolves.
+Sessions created before provider accounts can remain pinned to legacy scoped OpenAI or xAI OAuth stored as secrets. Both systems coexist: existing sessions keep their legacy binding, and a default affects only sessions created afterwards. When a new interactive or bot session has no explicit choice and its creator has no default, it keeps the legacy behavior, with the API key as the fallback when no legacy refresh token resolves.
+
+Automations never use legacy scoped OAuth. An unpinned provider on an automation always runs on its API key, even where a shared ChatGPT or SuperGrok OAuth secret is still configured.
 
 Settings › Accounts (provider accounts) lists remaining legacy key locations under **Legacy OAuth credentials**, across global, repository, and environment scopes:
 

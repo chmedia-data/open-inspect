@@ -13,7 +13,8 @@
 --      only archive it.
 --   5. Defaults move to the owner's user default, then the workspace table goes.
 --   6. Automation pins survive only on user-owned automations whose owner owns the account.
---   7. Custom roles that could see provider accounts may connect their own.
+--   7. Sessions bound to an account their creator does not own are deleted.
+--   8. Custom roles that could see or manage provider accounts may connect their own.
 
 -- 1.
 DROP TRIGGER IF EXISTS model_provider_accounts_protect_default;
@@ -132,9 +133,31 @@ WHERE auth_mode = 'provider_account'
       )
   );
 
--- 7. Built-in roles derive their grants in code; custom roles keep parity with Member.
+-- 7. A session runs on a subscription account only when its creator owns that account. A session
+--    bound to someone else's account, or to an ownerless one, ran work through a seat that was
+--    not its creator's, so it is deleted rather than repaired. Its creator is `sessions.user_id`,
+--    the canonical user written since the unified user model, which predates provider accounts;
+--    sessions carry no legacy GitHub-id creator, so a NULL creator owns nothing. Every table that
+--    references sessions cascades, or sets its reference to NULL, and the root trigger detaches
+--    the children of a deleted parent; this is the same D1-only delete the app performs.
+DELETE FROM sessions
+WHERE id IN (
+  SELECT auth.session_id
+  FROM session_model_provider_auth AS auth
+  JOIN sessions AS session ON session.id = auth.session_id
+  LEFT JOIN model_provider_accounts AS account ON account.id = auth.provider_account_id
+  WHERE auth.auth_mode = 'provider_account'
+    AND (
+      account.owner_user_id IS NULL
+      OR session.user_id IS NULL
+      OR account.owner_user_id <> session.user_id
+    )
+);
+
+-- 8. Built-in roles derive their grants in code; custom roles keep parity with Member. A custom
+--    role that may manage every account may also connect its own.
 INSERT INTO role_permissions (role_id, permission_id)
 SELECT DISTINCT role_id, 'provider_accounts.manage_own'
 FROM role_permissions
-WHERE permission_id = 'provider_accounts.read'
+WHERE permission_id IN ('provider_accounts.read', 'provider_accounts.manage')
 ON CONFLICT DO NOTHING;

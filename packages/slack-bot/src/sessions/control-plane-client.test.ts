@@ -140,6 +140,20 @@ describe("prompt harness refusal", () => {
     });
   });
 
+  it("keeps the control plane's message when only the account's owner may prompt", async () => {
+    const message =
+      "This session runs on Ada's Claude account. Only they can prompt it. Start your own session.";
+    const fetch = vi.fn(async () =>
+      okJson({ error: message, code: "PROVIDER_ACCOUNT_OWNER_ONLY" }, 403)
+    );
+
+    expect(await sendPrompt(makeEnv(fetch), promptOptions)).toEqual({
+      ok: false,
+      reason: "provider_account_owner_only",
+      message,
+    });
+  });
+
   it.each([
     { error: "Invalid attachment" },
     { code: "HARNESS_MODEL_INCOMPATIBLE" },

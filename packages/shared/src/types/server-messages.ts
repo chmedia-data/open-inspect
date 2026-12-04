@@ -27,6 +27,11 @@ const sessionStateSchema = z.object({
   visibility: sessionVisibilitySchema.optional(),
   collaborators: z.array(z.string()).optional(),
   capabilities: sessionCapabilitiesSchema.optional(),
+  /**
+   * Why this viewer may not prompt the session, or null. Per viewer, like `capabilities`: a
+   * session on a subscription account takes prompts only from the account's owner.
+   */
+  promptRestriction: z.string().nullable().optional(),
   title: z.string().nullable(),
   repoOwner: z.string().nullable(),
   repoName: z.string().nullable(),

@@ -80,6 +80,45 @@ async function pin(automationId: string, provider = "openai") {
     .first<{ auth_mode: string; provider_account_id: string | null }>();
 }
 
+async function seedSession(
+  id: string,
+  userId: string | null,
+  parentSessionId: string | null = null
+): Promise<void> {
+  // The insert trigger seeds legacy auth rows for every provider: OpenAI and xAI on scoped
+  // OAuth, Anthropic on its API key.
+  await env.DB.prepare(
+    `INSERT INTO sessions (id, model, status, created_at, updated_at, user_id, parent_session_id)
+     VALUES (?, 'openai/gpt-5', 'active', ?, ?, ?, ?)`
+  )
+    .bind(id, now, now, userId, parentSessionId)
+    .run();
+}
+
+async function bindSession(sessionId: string, provider: string, accountId: string) {
+  await env.DB.prepare(
+    `UPDATE session_model_provider_auth
+     SET auth_mode = 'provider_account', provider_account_id = ?, selection_source = 'explicit'
+     WHERE session_id = ? AND provider = ?`
+  )
+    .bind(accountId, sessionId, provider)
+    .run();
+}
+
+async function sessionRows() {
+  const rows = await env.DB.prepare(
+    "SELECT id, parent_session_id, root_session_id FROM sessions ORDER BY id"
+  ).all();
+  return rows.results;
+}
+
+async function countRows(table: string, column: string, value: string): Promise<number> {
+  const row = await env.DB.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE ${column} = ?`)
+    .bind(value)
+    .first<{ count: number }>();
+  return row?.count ?? 0;
+}
+
 async function tableExists(name: string): Promise<boolean> {
   const row = await env.DB.prepare(
     "SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?"
@@ -202,6 +241,70 @@ describe("migration 0099: personal provider accounts", () => {
     expect(await pin("team-owned")).toEqual({ auth_mode: "api_key", provider_account_id: null });
   });
 
+  it("deletes sessions that ran on an account their creator does not own", async () => {
+    await seedAccount("alice-openai", "openai", "alice");
+    await seedAccount("orphan", "anthropic", null);
+    await seedSession("alice-own", "alice");
+    await bindSession("alice-own", "openai", "alice-openai");
+    await seedSession("bob-on-alice", "bob");
+    await bindSession("bob-on-alice", "openai", "alice-openai");
+    await seedSession("bob-api-key", "bob");
+    await seedSession("creatorless-on-alice", null);
+    await bindSession("creatorless-on-alice", "openai", "alice-openai");
+    await seedSession("alice-on-orphan", "alice");
+    await bindSession("alice-on-orphan", "anthropic", "orphan");
+    await seedSession("alice-child", "alice", "bob-on-alice");
+    // Rows that reference the deleted session, by cascade or by SET NULL.
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO session_repositories
+          (session_id, position, repo_owner, repo_name, repo_id, base_branch)
+         VALUES ('bob-on-alice', 0, 'acme', 'web', 1, 'main')`
+      ),
+      env.DB.prepare(
+        `INSERT INTO session_collaborators (session_id, user_id, added_by, created_at)
+         VALUES ('bob-on-alice', 'alice', 'bob', 1)`
+      ),
+      env.DB.prepare(
+        `INSERT INTO child_admission_leases
+          (lease_token, parent_session_id, child_session_id, expires_at)
+         VALUES ('lease-1', 'bob-on-alice', 'pending-child', 1)`
+      ),
+      env.DB.prepare(
+        `INSERT INTO pr_autofix_feedback
+          (feedback_key, provider_object_kind, provider_object_id, delivery_id,
+           repository_external_id, repo_owner, repo_name, pr_number, session_id, decision,
+           first_received_at, last_received_at)
+         VALUES ('feedback-1', 'review', '1', 'delivery-1', '1', 'acme', 'web', 1,
+           'bob-on-alice', 'queued', 1, 1)`
+      ),
+    ]);
+
+    await applyProviderAccountScoping();
+
+    // Kept: the owner's own session, a session on API keys, and the child of a deleted session,
+    // which is detached and becomes its own root.
+    expect(await sessionRows()).toEqual([
+      { id: "alice-child", parent_session_id: null, root_session_id: "alice-child" },
+      { id: "alice-own", parent_session_id: null, root_session_id: "alice-own" },
+      { id: "bob-api-key", parent_session_id: null, root_session_id: "bob-api-key" },
+    ]);
+    for (const [table, column] of [
+      ["session_model_provider_auth", "session_id"],
+      ["session_repositories", "session_id"],
+      ["session_collaborators", "session_id"],
+      ["child_admission_leases", "parent_session_id"],
+    ] as const) {
+      expect(await countRows(table, column, "bob-on-alice")).toBe(0);
+    }
+    expect(
+      await env.DB.prepare(
+        "SELECT session_id FROM pr_autofix_feedback WHERE feedback_key = 'feedback-1'"
+      ).first()
+    ).toEqual({ session_id: null });
+    expect(await countRows("session_model_provider_auth", "session_id", "alice-own")).toBe(3);
+  });
+
   it("lets custom roles that could see provider accounts connect their own", async () => {
     await env.DB.prepare(
       `INSERT INTO roles (id, name, normalized_name, description, is_system)
@@ -219,6 +322,28 @@ describe("migration 0099: personal provider accounts", () => {
     expect(grants.results).toEqual([
       { permission_id: "provider_accounts.manage_own" },
       { permission_id: "provider_accounts.read" },
+    ]);
+  });
+
+  it("lets custom roles that manage every provider account connect their own", async () => {
+    await env.DB.prepare(
+      `INSERT INTO roles (id, name, normalized_name, description, is_system)
+       VALUES ('role-provider-admin', 'Provider admin', 'provider-admin-custom', '', 0)`
+    ).run();
+    await env.DB.prepare(
+      `INSERT INTO role_permissions (role_id, permission_id)
+       VALUES ('role-provider-admin', 'provider_accounts.manage')`
+    ).run();
+
+    await applyProviderAccountScoping();
+
+    const grants = await env.DB.prepare(
+      `SELECT permission_id FROM role_permissions WHERE role_id = 'role-provider-admin'
+       ORDER BY permission_id`
+    ).all();
+    expect(grants.results).toEqual([
+      { permission_id: "provider_accounts.manage" },
+      { permission_id: "provider_accounts.manage_own" },
     ]);
   });
 

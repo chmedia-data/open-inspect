@@ -57,6 +57,10 @@ import {
   ProviderAccountSelectionPolicy,
   ProviderAccountSelectionPolicyError,
 } from "../model-provider-accounts/selection-policy";
+import {
+  SESSION_ACCOUNT_NOT_CREATORS_ERROR,
+  sessionCreatorOwnsAccount,
+} from "../model-provider-accounts/session-account-ownership";
 import { admit, dispatch } from "../routing/admit";
 import type { ControlPlaneHonoEnv } from "../routing/hono-env";
 import type { Env } from "../types";
@@ -742,6 +746,20 @@ async function handleProviderAccessWork(
       "Provider delivers a stored provider secret; use the runtime-credential route",
       409
     );
+  }
+  const boundAccount = await new ModelProviderAccountStore(ctx.db).getById(
+    binding.providerAccountId
+  );
+  if (boundAccount && !(await sessionCreatorOwnsAccount(ctx.db, sessionId, boundAccount))) {
+    logger.error("provider_account.access_not_creators", {
+      event: "provider_account.access_not_creators",
+      request_id: ctx.request_id,
+      trace_id: ctx.trace_id,
+      session_id: sessionId,
+      provider: parsedProvider,
+      provider_account_id: boundAccount.id,
+    });
+    return error(SESSION_ACCOUNT_NOT_CREATORS_ERROR, 403);
   }
   const broker = new ModelProviderAccountBroker(
     {

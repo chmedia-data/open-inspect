@@ -273,7 +273,10 @@ export class AutomationInvocationService {
     // account an admitted child uses.
     const providerAuthSnapshot: ProviderAuthSnapshot =
       launchCandidates.length > 0
-        ? await this.deps.admission.resolveProviderAuth(automation)
+        ? await this.deps.admission.resolveProviderAuth(
+            automation,
+            executionPrincipal.platformUserId
+          )
         : { providerAuth: [] };
 
     const invocation: AutomationInvocationRow = {
@@ -671,7 +674,10 @@ export class AutomationInvocationService {
       launch: {
         executionPrincipal,
         authorization,
-        providerAuthSnapshot: await this.deps.admission.resolveProviderAuth(automation),
+        providerAuthSnapshot: await this.deps.admission.resolveProviderAuth(
+          automation,
+          executionPrincipal.platformUserId
+        ),
         targets,
         launchError,
         retryable: true,

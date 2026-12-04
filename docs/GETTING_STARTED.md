@@ -1627,6 +1627,14 @@ page lists their locations. Remove them only after dependent legacy-bound sessio
 needed. Rebuild all sandbox runtime images, templates, and provider snapshots so new sessions use
 the generic broker.
 
+A session on a connected account accepts prompts only from the account's owner; sessions on API keys
+stay collaborative. Upgrading an installation that had shared accounts deletes every session bound
+to an account its creator does not own, including sessions on an account with no recorded creator.
+Export anything you need from those sessions before you deploy. An account belongs to whoever
+connected it, so a seat an administrator connected for someone else now belongs to that
+administrator: an administrator must archive it before the seat holder can connect it as their own.
+See the provider accounts documentation for the full migration notes.
+
 ---
 
 ## Troubleshooting

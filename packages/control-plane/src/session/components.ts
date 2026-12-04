@@ -581,7 +581,8 @@ export function createSessionRuntime(platform: SessionPlatform, env: Env): Sessi
           scope: "mcp",
           messageId,
         });
-    }
+    },
+    (authorUserId) => userEnvResolver.getPromptAuthorRefusal(authorUserId)
   );
 
   // Tier 7 — services over the queue and lifecycle.
@@ -908,6 +909,7 @@ export function createSessionRuntime(platform: SessionPlatform, env: Env): Sessi
     snapshotReader,
     schedulePullRequestRefresh,
     scmProviderName,
+    getPromptAuthorRefusal: (userId) => userEnvResolver.getPromptAuthorRefusal(userId),
     resolveSessionViewer: async (userId, options) => {
       try {
         const mode = parseTeamsEnforcementMode(env.TEAMS_ENFORCEMENT);

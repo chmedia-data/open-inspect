@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanD1Tables } from "./cleanup";
 import {
   initNamedSession,
+  seedProviderAccountOwner,
   seedSandboxAuth,
   serviceFetch,
   serviceRequestHeaders,
@@ -489,12 +490,15 @@ describe("provider account sandbox broker route", () => {
   it("brokers only the account pinned to the trusted session auth row", async () => {
     const sessionName = `provider-broker-success-${Date.now()}`;
     const now = Date.now();
+    // The session's creator owns the pinned account; the broker serves no one else's.
+    const owner = await seedProviderAccountOwner();
     await env.DB.prepare(
       `INSERT INTO model_provider_accounts
-        (id, provider, display_name, external_account_id, status, created_at, updated_at)
-        VALUES (?, 'openai', 'Pinned OpenAI', 'acct-pinned', 'active', ?, ?)`
+        (id, provider, display_name, external_account_id, status, owner_user_id, created_at,
+         updated_at)
+        VALUES (?, 'openai', 'Pinned OpenAI', 'acct-pinned', 'active', ?, ?, ?)`
     )
-      .bind(OPENAI_ACCOUNT_ID, now, now)
+      .bind(OPENAI_ACCOUNT_ID, owner, now, now)
       .run();
     await new ProviderCredentialStore(env.DB, env.PROVIDER_ACCOUNTS_ENCRYPTION_KEY!).create({
       providerAccountId: OPENAI_ACCOUNT_ID,
@@ -510,6 +514,7 @@ describe("provider account sandbox broker route", () => {
       now,
     });
     const { stub } = await initNamedSession(sessionName, {
+      userId: owner,
       providerAuth: [
         {
           provider: "openai",

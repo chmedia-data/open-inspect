@@ -177,6 +177,9 @@ function providerAuthRows(modes: {
 
 const API_KEY_MODES = { openai: "api_key", xai: "api_key", anthropic: "api_key" } as const;
 
+/** Creates the harness session and owns the seeded account unless a test says otherwise. */
+const CREATOR_ID = "c".repeat(32);
+
 function accountRow(status: string, overrides: Partial<D1Row> = {}): D1Row {
   return {
     id: "1".repeat(32),
@@ -184,6 +187,7 @@ function accountRow(status: string, overrides: Partial<D1Row> = {}): D1Row {
     display_name: "Owner Claude",
     external_account_id: null,
     status,
+    owner_user_id: CREATOR_ID,
     created_by: null,
     updated_by: null,
     last_verified_at: null,
@@ -270,7 +274,7 @@ function makeHarness(
         automation_id: null,
         automation_run_id: null,
         scm_login: null,
-        user_id: null,
+        user_id: CREATOR_ID,
         owner_team_id: null,
         visibility: "workspace",
         project_id: null,
@@ -696,6 +700,28 @@ describe("UserEnvResolver", () => {
         await expect(
           h.resolver.getProviderAuthenticationError("anthropic/claude-sonnet-4-6")
         ).resolves.toContain(fragment);
+      }
+    );
+
+    it.each([
+      ["another member's", "o".repeat(32)],
+      ["an ownerless", null],
+    ] as const)(
+      "fails the prompt before spawn when the session is bound to %s account",
+      async (_label, ownerUserId) => {
+        const h = makeHarness();
+        h.db.providerAuthRows = providerAuthRows({
+          openai: "api_key",
+          xai: "api_key",
+          anthropic: "provider_account",
+        });
+        h.db.accountRow = accountRow("active", { owner_user_id: ownerUserId });
+
+        await expect(
+          h.resolver.getProviderAuthenticationError("anthropic/claude-sonnet-4-6")
+        ).resolves.toBe(
+          "The connected Claude account for this session belongs to someone else. Start your own session."
+        );
       }
     );
 

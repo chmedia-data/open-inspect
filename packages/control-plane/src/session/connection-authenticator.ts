@@ -80,6 +80,11 @@ export interface SessionConnectionAuthenticatorDeps {
     reason: AccessDenialReason,
     connectionId: string
   ) => Promise<void>;
+  /**
+   * Why this user may not prompt the session, shown to them on subscribe. Display only: prompt
+   * admission enforces the same rule.
+   */
+  getPromptAuthorRefusal?: (userId: string) => Promise<string | null>;
   /** The session-scoped logger; upgrade/subscribe paths also receive request-scoped children. */
   log: Logger;
 }
@@ -450,6 +455,10 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
         }
       }
       const enrichment = await this.deps.snapshotReader.resolveSessionSnapshotEnrichment();
+      const promptRestriction = await this.resolvePromptRestriction(
+        participant.canonical_user_id ?? participant.user_id,
+        log
+      );
       const clientInfo: ClientInfo = {
         participantId: participant.id,
         userId: participant.canonical_user_id ?? participant.user_id,
@@ -468,7 +477,8 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
             clientInfo,
             enrichment,
             effectiveSessionCapabilities(resolution.viewer, resolution.row, resolution.mode),
-            canManageSessionBudget(resolution.row.ownerUserId, resolution.authorization)
+            canManageSessionBudget(resolution.row.ownerUserId, resolution.authorization),
+            promptRestriction
           )
         );
         if (!activated) {
@@ -511,7 +521,8 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
     client: ClientInfo,
     enrichment: Parameters<SessionSnapshotReader["readSessionSnapshot"]>[0],
     capabilities: SessionCapabilities,
-    canManageBudget: boolean
+    canManageBudget: boolean,
+    promptRestriction: string | null
   ): boolean {
     const { wsManager, snapshotReader } = this.deps;
     const snapshot = snapshotReader.readSessionSnapshot(enrichment);
@@ -524,7 +535,7 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
       !wsManager.send(ws, {
         type: "subscribed",
         ...authorizedSnapshot,
-        session: { ...authorizedSnapshot.session, capabilities },
+        session: { ...authorizedSnapshot.session, capabilities, promptRestriction },
         participantId: client.participantId,
         participant: {
           participantId: client.participantId,
@@ -539,6 +550,18 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
     }
 
     return true;
+  }
+
+  /** Best effort: a failed lookup shows no reason, and prompt admission still refuses. */
+  private async resolvePromptRestriction(userId: string, log: Logger): Promise<string | null> {
+    try {
+      return (await this.deps.getPromptAuthorRefusal?.(userId)) ?? null;
+    } catch (error) {
+      log.warn("Failed to resolve prompt restriction", {
+        error: error instanceof Error ? error : String(error),
+      });
+      return null;
+    }
   }
 
   /** Samples the current D1 scope and access before dispatching a WebSocket command. */

@@ -19,13 +19,21 @@ import type { ExecutionPrincipal } from "./launch-contracts";
  * An automation's provider routing for one launch. Only its pins bind a subscription account,
  * and only when the automation is user-owned and its owner still owns the account; every
  * unpinned provider runs on its API key. Losing access fails the launch with a clear reason.
+ *
+ * A pin is the owner's own seat, so it applies only to a firing that executes as the owner. A
+ * firing that executes as anyone else, such as a manual trigger by an administrator, runs every
+ * provider on its API key, as it runs without the owner's personal MCP servers.
  */
 export async function resolveAutomationProviderAuth(
   db: SqlDatabase,
   automation: Pick<AutomationRow, "id" | "user_id" | "owner_team_id">,
-  harness: HarnessId = DEFAULT_HARNESS
+  harness: HarnessId = DEFAULT_HARNESS,
+  executionUserId?: string
 ): Promise<SessionModelProviderAuthInput[]> {
-  const pinRows = await new AutomationModelProviderAuthStore(db).list(automation.id);
+  const actsAsOwner = executionUserId === undefined || executionUserId === automation.user_id;
+  const pinRows = actsAsOwner
+    ? await new AutomationModelProviderAuthStore(db).list(automation.id)
+    : [];
   const explicit = toProviderSelections(pinRows);
   let resolved: SessionModelProviderAuthInput[];
   try {

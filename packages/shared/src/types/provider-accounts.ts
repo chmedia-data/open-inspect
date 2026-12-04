@@ -218,6 +218,43 @@ export type SessionModelProviderAuthResponse = z.infer<
   typeof sessionModelProviderAuthResponseSchema
 >;
 
+/** The error code of a prompt refused because the session runs on someone else's account. */
+export const PROVIDER_ACCOUNT_OWNER_ONLY_CODE = "PROVIDER_ACCOUNT_OWNER_ONLY";
+
+/** A subscription account a session is bound to, with the person who owns it. */
+export interface SessionSubscriptionAccount {
+  provider: SubscriptionProviderId;
+  /** Null for an ownerless legacy account, which no one may use. */
+  ownerUserId: string | null;
+  ownerDisplayName: string | null;
+}
+
+/**
+ * The first of a session's subscription accounts that `userId` does not own, or null when the
+ * user owns every one. A subscription seat is usable only by its named holder, so only the owner
+ * may prompt a session that runs on it; an unidentified author (null) owns nothing.
+ */
+export function foreignSubscriptionAccount<
+  T extends Pick<SessionSubscriptionAccount, "ownerUserId">,
+>(accounts: readonly T[], userId: string | null): T | null {
+  return (
+    accounts.find(
+      (account) => userId === null || account.ownerUserId === null || account.ownerUserId !== userId
+    ) ?? null
+  );
+}
+
+/** Why someone other than the account's owner cannot prompt a session that runs on it. */
+export function providerAccountOwnerOnlyMessage(
+  account: Pick<SessionSubscriptionAccount, "provider" | "ownerDisplayName">
+): string {
+  const subscription = SUBSCRIPTION_PROVIDER_DISPLAY_METADATA[account.provider].subscriptionName;
+  const owner = account.ownerDisplayName?.trim()
+    ? `${account.ownerDisplayName.trim()}'s`
+    : "another member's";
+  return `This session runs on ${owner} ${subscription} account. Only they can prompt it. Start your own session.`;
+}
+
 export const legacyProviderKeyLocationSchema = z.discriminatedUnion("scope", [
   z.strictObject({ scope: z.literal("global"), key: z.string() }),
   z.strictObject({

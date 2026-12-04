@@ -3,10 +3,12 @@ import { childFollowUpPromptRequestSchema } from "@open-inspect/shared/types/ses
 import { isSessionPromptable } from "@open-inspect/shared/types/session-activity";
 import { z } from "zod";
 import { sessionStatusSchema } from "@open-inspect/shared/types/sessions";
+import { PROVIDER_ACCOUNT_OWNER_ONLY_CODE } from "@open-inspect/shared/types/provider-accounts";
 import { parsePersistedSandboxSettings } from "../../../sandbox/settings";
 import type { SessionMessenger } from "../../messenger";
 import {
   PromptQueueFullError,
+  ProviderAccountOwnerOnlyError,
   SandboxPromptBlockedError,
   SessionNotPromptableError,
 } from "../../message-queue";
@@ -207,6 +209,12 @@ export class ChildSessionsHandler {
       }
       if (error instanceof PromptQueueFullError) {
         return Response.json({ error: "Child prompt queue is full" }, { status: 429 });
+      }
+      if (error instanceof ProviderAccountOwnerOnlyError) {
+        return Response.json(
+          { error: error.message, code: PROVIDER_ACCOUNT_OWNER_ONLY_CODE },
+          { status: 403 }
+        );
       }
       throw error;
     }

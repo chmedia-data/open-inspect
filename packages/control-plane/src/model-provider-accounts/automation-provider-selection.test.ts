@@ -116,6 +116,38 @@ describe("automation provider routing at launch", () => {
     expect(mocks.defaultsGet).not.toHaveBeenCalled();
   });
 
+  it("binds the pin for a firing that runs as the owner", async () => {
+    mocks.pins.mockResolvedValue([
+      { provider: "openai", auth_mode: "provider_account", provider_account_id: ACCOUNT_ID },
+    ]);
+    mocks.getById.mockResolvedValue(ownedBy("user-1"));
+
+    await expect(
+      resolveAutomationProviderAuth(db, automation, "opencode", "user-1")
+    ).resolves.toContainEqual({
+      provider: "openai",
+      authMode: "provider_account",
+      providerAccountId: ACCOUNT_ID,
+      selectionSource: "automation_pin",
+    });
+  });
+
+  it("runs a firing by anyone but the owner on API keys, never on the owner's seat", async () => {
+    mocks.pins.mockResolvedValue([
+      { provider: "openai", auth_mode: "provider_account", provider_account_id: ACCOUNT_ID },
+    ]);
+    mocks.getById.mockResolvedValue(ownedBy("user-1"));
+
+    const resolved = await resolveAutomationProviderAuth(db, automation, "opencode", "admin-1");
+
+    expect(resolved).toEqual([
+      { provider: "openai", authMode: "api_key", selectionSource: "automation_api_key" },
+      { provider: "xai", authMode: "api_key", selectionSource: "automation_api_key" },
+      { provider: "anthropic", authMode: "api_key", selectionSource: "automation_api_key" },
+    ]);
+    expect(mocks.pins).not.toHaveBeenCalled();
+  });
+
   it("fails the launch clearly once the owner no longer owns the pinned account", async () => {
     mocks.pins.mockResolvedValue([
       { provider: "openai", auth_mode: "provider_account", provider_account_id: ACCOUNT_ID },

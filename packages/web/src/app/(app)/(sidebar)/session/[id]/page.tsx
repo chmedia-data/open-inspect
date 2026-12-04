@@ -180,7 +180,11 @@ function SessionContent({
     reasoningEffort,
     loadingEnabledModels,
     sessionState?.status ?? DEFAULT_SESSION_STATUS,
-    ready && capabilities.collaborate && !sessionState?.budgetExhausted && !sandboxBlockReason,
+    ready &&
+      capabilities.collaborate &&
+      !sessionState?.promptRestriction &&
+      !sessionState?.budgetExhausted &&
+      !sandboxBlockReason,
     shortcuts["send-prompt"]
   );
   const [cancellingPromptIds, setCancellingPromptIds] = useState<ReadonlySet<string>>(new Set());
@@ -414,6 +418,7 @@ function SessionContent({
                 : modelAvailability.status === "unavailable"
                   ? modelAvailability.message
                   : undefined),
+            restriction: sessionState?.promptRestriction ?? null,
             submitError,
             inputRef,
             onSubmit: handleSubmit,

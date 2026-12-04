@@ -19,7 +19,9 @@ import { assertD1QueryParameterLimit, MAX_D1_QUERY_PARAMETERS } from "./query-li
 import type { TeamsEnforcementMode } from "../authorization/teams-enforcement";
 import {
   sessionModelProviderAuthSchema,
+  subscriptionProviderIdSchema,
   SUBSCRIPTION_PROVIDER_IDS,
+  type SessionSubscriptionAccount,
 } from "@open-inspect/shared/types/provider-accounts";
 import type { Pinned } from "../session/pinned";
 import type { SessionSkillManifestInput } from "../session/skill-resolution";
@@ -503,6 +505,30 @@ export class SessionIndexStore {
       throw new Error(`Session provider auth snapshot is incomplete for session ${sessionId}`);
     }
     return providerAuth;
+  }
+
+  /**
+   * The subscription accounts the session's providers are bound to, each with its owner. An
+   * account missing from the table reads as ownerless, so it is no one's to use.
+   */
+  async listSubscriptionAccounts(sessionId: string): Promise<SessionSubscriptionAccount[]> {
+    const result = await this.db
+      .prepare(
+        `SELECT auth.provider, account.owner_user_id, owner.display_name AS owner_display_name
+         FROM session_model_provider_auth AS auth
+         LEFT JOIN model_provider_accounts AS account
+           ON account.id = auth.provider_account_id
+         LEFT JOIN users AS owner ON owner.id = account.owner_user_id
+         WHERE auth.session_id = ? AND auth.auth_mode = 'provider_account'
+         ORDER BY auth.provider`
+      )
+      .bind(sessionId)
+      .all<{ provider: string; owner_user_id: string | null; owner_display_name: string | null }>();
+    return (result.results ?? []).map((row) => ({
+      provider: subscriptionProviderIdSchema.parse(row.provider),
+      ownerUserId: row.owner_user_id,
+      ownerDisplayName: row.owner_display_name,
+    }));
   }
 
   async getProviderAuthForProvider(

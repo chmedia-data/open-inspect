@@ -22,11 +22,14 @@ import {
   prepareManagedProviderEnv,
 } from "../sandbox/managed-provider-env";
 import {
+  foreignSubscriptionAccount,
+  providerAccountOwnerOnlyMessage,
   SUBSCRIPTION_PROVIDER_DISPLAY_METADATA,
   type SessionProviderAuthMode,
   type SubscriptionProviderId,
 } from "@open-inspect/shared/types/provider-accounts";
 import { ModelProviderAccountStore } from "../db/model-provider-accounts";
+import { canUseProviderAccount } from "../model-provider-accounts/account-access";
 import type { SqlDatabase } from "../db/sql-database";
 import type { Logger } from "../logger";
 import { resolvePublicSessionId } from "./public-session-id";
@@ -60,6 +63,8 @@ interface UserEnvContext {
   providerAuthModes: Record<SubscriptionProviderId, SessionProviderAuthMode>;
   /** Bound account per provider in provider_account mode. */
   providerAccountIds: Partial<Record<SubscriptionProviderId, string>>;
+  /** The session's creator, the only person whose own account it may run on. */
+  creatorUserId: string | null;
 }
 
 export class UserEnvResolver {
@@ -115,6 +120,21 @@ export class UserEnvResolver {
   }
 
   /**
+   * Why this canonical user may not prompt the session, or null when they may. A session bound to
+   * a subscription account takes prompts only from that account's owner; a session on API keys
+   * stays collaborative.
+   */
+  async getPromptAuthorRefusal(authorUserId: string | null): Promise<string | null> {
+    const session = this.sessionCoreRepository.getSession();
+    if (!session) return null;
+    const accounts = await new SessionIndexStore(this.db).listSubscriptionAccounts(
+      resolvePublicSessionId(session, this.durableObjectId)
+    );
+    const foreign = foreignSubscriptionAccount(accounts, authorUserId);
+    return foreign ? providerAccountOwnerOnlyMessage(foreign) : null;
+  }
+
+  /**
    * Pre-spawn check: a session bound to a connected account that has since
    * been disabled, archived, or fenced fails the prompt in the queue, before
    * a sandbox is spawned into a credential denial.
@@ -127,6 +147,15 @@ export class UserEnvResolver {
     const subscription = SUBSCRIPTION_PROVIDER_DISPLAY_METADATA[provider].subscriptionName;
     if (!account || account.archivedAt !== null) {
       return `The connected ${subscription} account for this session was removed. Start a new session with another account or an API key.`;
+    }
+    // Defense in depth behind prompt admission: a seat runs only its owner's own sessions.
+    if (!canUseProviderAccount(context.creatorUserId, account)) {
+      this.log.error("provider_auth.account_not_creators", {
+        event: "provider_auth.account_not_creators",
+        provider,
+        provider_account_id: accountId,
+      });
+      return `The connected ${subscription} account for this session belongs to someone else. Start your own session.`;
     }
     if (account.status !== "active") {
       const state = account.status === "disabled" ? "disabled" : "needs to be reconnected";
@@ -224,7 +253,12 @@ export class UserEnvResolver {
       brokerSecrets: managedSecrets,
       providerAuthModes,
     });
-    return { sandboxEnv, providerAuthModes, providerAccountIds };
+    return {
+      sandboxEnv,
+      providerAuthModes,
+      providerAccountIds,
+      creatorUserId: indexedSession.userId ?? null,
+    };
   }
 
   /**

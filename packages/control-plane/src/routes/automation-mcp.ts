@@ -1,11 +1,21 @@
 /**
  * MCP server selection rules for automations: which servers an automation may select, and who may
- * edit one whose selection acts as its owner (docs/proposals/session-mcp-selection.md).
+ * edit one whose selection acts as its owner (docs/proposals/session-mcp-selection.md). A pin to a
+ * subscription provider account acts as its owner the same way (a seat is usable only by its named
+ * holder), so the owner and executor locks treat a pinned automation exactly like one that selects
+ * a personal server.
  */
 
 import type { AutomationTriggerType } from "@open-inspect/shared/triggers";
 import type { McpServerMetadata } from "@open-inspect/shared/types/integrations";
 import { parseAutomationMcpServerIds, type AutomationRow } from "../db/automation-store";
+import { AutomationModelProviderAuthStore } from "../db/automation-model-provider-auth";
+import {
+  SUBSCRIPTION_PROVIDER_DISPLAY_METADATA,
+  SUBSCRIPTION_PROVIDER_IDS,
+  subscriptionProviderIdSchema,
+  type ModelProviderSelections,
+} from "@open-inspect/shared/types/provider-accounts";
 import { EnvironmentStore } from "../db/environments";
 import { McpServerStore } from "../db/mcp-servers";
 import type { SqlDatabase } from "../db/sql-database";
@@ -167,11 +177,30 @@ async function storedPersonalServers(
     .filter((server): server is McpServerMetadata => !!server && isUserOAuthServer(server));
 }
 
+/** The subscriptions an automation's stored pins name, such as "Claude", in provider order. */
+async function storedSubscriptionPins(
+  ctx: RequestContext,
+  automation: AutomationRow
+): Promise<string[]> {
+  const pins = await new AutomationModelProviderAuthStore(ctx.db).list(automation.id);
+  return pins.flatMap((pin) => {
+    const provider = subscriptionProviderIdSchema.safeParse(pin.provider);
+    return pin.auth_mode === "provider_account" && provider.success
+      ? [SUBSCRIPTION_PROVIDER_DISPLAY_METADATA[provider.data].subscriptionName]
+      : [];
+  });
+}
+
+function subscriptionAccounts(subscriptions: readonly string[]): string {
+  return `${subscriptions.join(" and ")} ${subscriptions.length === 1 ? "account" : "accounts"}`;
+}
+
 /**
  * Executor reassignment under the owner lock. Runs act as the executor, so handing an automation
- * that selects personal servers to someone else would use their connections on instructions they
- * never chose, and would let the new executor edit what the owner locked. Refused for everyone
- * while any personal server is selected; the owner removes them first. Returns the refusal, or null.
+ * that selects personal servers, or is pinned to its owner's subscription account, to someone else
+ * would use their connections or seat on instructions they never chose, and would let the new
+ * executor edit what the owner locked. Refused for everyone while any personal server is selected
+ * or any account is pinned; the owner removes them first. Returns the refusal, or null.
  */
 export async function automationExecutorLock(
   ctx: RequestContext,
@@ -179,14 +208,24 @@ export async function automationExecutorLock(
   automation: AutomationRow
 ): Promise<Response | null> {
   const personal = await storedPersonalServers(ctx, env, automation);
-  if (personal.length === 0) return null;
+  if (personal.length > 0) {
+    return json(
+      {
+        error: `This automation uses personal MCP servers (${personal
+          .map((server) => server.name)
+          .join(
+            ", "
+          )}) that act as its executor. Its owner must remove them before the executor can change.`,
+        code: "automation_owner_locked",
+      },
+      403
+    );
+  }
+  const pinned = await storedSubscriptionPins(ctx, automation);
+  if (pinned.length === 0) return null;
   return json(
     {
-      error: `This automation uses personal MCP servers (${personal
-        .map((server) => server.name)
-        .join(
-          ", "
-        )}) that act as its executor. Its owner must remove them before the executor can change.`,
+      error: `This automation is pinned to its owner's ${subscriptionAccounts(pinned)}. Its owner must switch it to API key before the executor can change.`,
       code: "automation_owner_locked",
     },
     403
@@ -194,10 +233,10 @@ export async function automationExecutorLock(
 }
 
 /**
- * The owner lock: while an automation's stored selection names a personal server, its runs act as
- * the owner at external services, so only the owner acting as themselves may change it. Anyone
- * else, administrators included, may still pause, resume or delete it. Returns the refusal, or
- * null when this caller may edit.
+ * The owner lock: while an automation's stored selection names a personal server, or it is pinned
+ * to its owner's subscription account, its runs act as the owner, so only the owner acting as
+ * themselves may change it. Anyone else, administrators included, may still pause, resume or
+ * delete it. Returns the refusal, or null when this caller may edit.
  */
 export async function automationOwnerLock(
   ctx: RequestContext,
@@ -207,15 +246,50 @@ export async function automationOwnerLock(
   // The owner may always edit: keeping personal servers then still needs their permission.
   if (actsAsUser(ctx, automation.user_id)) return null;
   const personal = await storedPersonalServers(ctx, env, automation);
-  if (personal.length === 0) return null;
+  if (personal.length > 0) {
+    return json(
+      {
+        error: `This automation uses personal MCP servers (${personal
+          .map((server) => server.name)
+          .join(
+            ", "
+          )}) that act as its owner, so only its owner can edit it. You can still pause or delete it.`,
+        code: "automation_owner_locked",
+      },
+      403
+    );
+  }
+  const pinned = await storedSubscriptionPins(ctx, automation);
+  if (pinned.length === 0) return null;
   return json(
     {
-      error: `This automation uses personal MCP servers (${personal
-        .map((server) => server.name)
-        .join(
-          ", "
-        )}) that act as its owner, so only its owner can edit it. You can still pause or delete it.`,
+      error: `This automation runs on its owner's ${subscriptionAccounts(pinned)}, so only its owner can edit it. You can still pause or delete it.`,
       code: "automation_owner_locked",
+    },
+    403
+  );
+}
+
+/**
+ * Pinning a subscription account, like selecting a personal server, is the owner's own act: a seat
+ * is usable only by its named holder, so only the automation's owner, signed in as themselves, may
+ * pin one of their accounts. Returns the refusal, or null.
+ */
+export function automationProviderPinOwnerOnly(
+  ctx: RequestContext,
+  ownerUserId: string | null,
+  selections: ModelProviderSelections
+): Response | null {
+  const pinned = SUBSCRIPTION_PROVIDER_IDS.flatMap((provider) =>
+    selections[provider]?.mode === "provider_account"
+      ? [SUBSCRIPTION_PROVIDER_DISPLAY_METADATA[provider].subscriptionName]
+      : []
+  );
+  if (pinned.length === 0 || actsAsUser(ctx, ownerUserId)) return null;
+  return json(
+    {
+      error: `Only the automation's owner, signed in as themselves, can pin their own ${subscriptionAccounts(pinned)}`,
+      code: "provider_account_owner_only",
     },
     403
   );

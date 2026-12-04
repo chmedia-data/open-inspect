@@ -27,6 +27,7 @@ import type { SandboxEvent } from "@open-inspect/shared/types/sandbox-events";
 import { isSessionPromptable } from "@open-inspect/shared/types/session-activity";
 import type { MessageSource } from "@open-inspect/shared/types/sessions";
 import { MAX_UNFINISHED_PROMPTS } from "@open-inspect/shared/types/prompts";
+import { PROVIDER_ACCOUNT_OWNER_ONLY_CODE } from "@open-inspect/shared/types/provider-accounts";
 import type { ClientInfo } from "../types";
 import type { SourceControlProviderName } from "../source-control";
 import type { SandboxLifecycle } from "../sandbox/lifecycle/manager";
@@ -115,6 +116,17 @@ export class PromptRequestConflictError extends Error {
   }
 }
 
+/**
+ * A prompt from someone other than the owner of a subscription account the session runs on. A
+ * seat is usable only by its named holder, so nobody may route work through another's account.
+ */
+export class ProviderAccountOwnerOnlyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ProviderAccountOwnerOnlyError";
+  }
+}
+
 /** A per-prompt model override the session's harness cannot run. */
 export class HarnessModelIncompatibleError extends Error {
   constructor(message: string) {
@@ -185,12 +197,43 @@ export class SessionMessageQueue {
     private readonly defaultModel: ValidModel,
     private readonly prepareManagedMcp?: (messageId: string) => Promise<ManagedMcpExecution | null>,
     /** Records warnings the sandbox cannot give itself, once the prompt is running. */
-    private readonly reportManagedMcpWarnings?: (messageId: string) => void
+    private readonly reportManagedMcpWarnings?: (messageId: string) => void,
+    /**
+     * Why this canonical user may not prompt the session, or null. A session on a subscription
+     * account takes prompts only from the account's owner; null is an unidentified author.
+     */
+    private readonly getPromptAuthorRefusal?: (
+      authorUserId: string | null
+    ) => Promise<string | null>
   ) {}
+
+  /** Refuses new work from anyone but the owner of a subscription account the session uses. */
+  private async assertPromptAuthorMayUseSessionAccounts(
+    authorUserId: string | null
+  ): Promise<void> {
+    const refusal = await this.getPromptAuthorRefusal?.(authorUserId);
+    if (!refusal) return;
+    this.log.warn("prompt.enqueue", {
+      event: "prompt.enqueue",
+      outcome: "provider_account_owner_only",
+      user_id: authorUserId,
+    });
+    throw new ProviderAccountOwnerOnlyError(refusal);
+  }
 
   async enqueueAutofix(
     command: Extract<GitHubAutofixSessionCommand, { type: "enqueue_feedback" }>
   ): Promise<EnqueueAutofixResponse> {
+    // Review feedback is no one's own prompt, so it never runs on a person's subscription.
+    if (await this.getPromptAuthorRefusal?.(null)) {
+      this.log.info("autofix.rejected", {
+        event: "autofix.rejected",
+        feedback_key: command.feedbackKey,
+        pull_request_number: command.pullRequest.number,
+        reason: "provider_account_owner_only",
+      });
+      return { kind: "rejected", reason: "provider_account_owner_only" };
+    }
     const session = this.repository.getSession();
     const userId = `github:${command.author.id}`;
     const harness = getValidHarnessOrDefault(session?.harness);
@@ -291,6 +334,7 @@ export class SessionMessageQueue {
     try {
       this.assertPromptableSession();
       this.assertSandboxAcceptingPrompts();
+      await this.assertPromptAuthorMayUseSessionAccounts(client.userId);
       let participant = this.participantRepository.getParticipantById(client.participantId);
       participant ??= this.participantService.getByUserId(client.userId);
       if (!participant) {
@@ -369,6 +413,15 @@ export class SessionMessageQueue {
         this.wsManager.send(ws, {
           type: "error",
           code: "HARNESS_MODEL_INCOMPATIBLE",
+          message: error.message,
+          clientRequestId: data.clientRequestId,
+        });
+        return;
+      }
+      if (error instanceof ProviderAccountOwnerOnlyError) {
+        this.wsManager.send(ws, {
+          type: "error",
+          code: PROVIDER_ACCOUNT_OWNER_ONLY_CODE,
           message: error.message,
           clientRequestId: data.clientRequestId,
         });
@@ -889,6 +942,8 @@ export class SessionMessageQueue {
   async enqueuePromptFromApi(
     data: EnqueuePromptRequest
   ): Promise<{ messageId: string; status: "queued"; deduplicated: boolean }> {
+    // The admitted canonical author, not the participant: a bot's actor or a token's owner.
+    await this.assertPromptAuthorMayUseSessionAccounts(data.canonicalUserId ?? null);
     this.assertPromptableSession();
     this.assertSandboxAcceptingPrompts();
     // A request id naming a prompt already queued is answered by enqueuePromptCore's
