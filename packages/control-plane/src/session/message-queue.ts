@@ -27,6 +27,7 @@ import type { SandboxEvent } from "@open-inspect/shared/types/sandbox-events";
 import { isSessionPromptable } from "@open-inspect/shared/types/session-activity";
 import type { MessageSource } from "@open-inspect/shared/types/sessions";
 import { MAX_UNFINISHED_PROMPTS } from "@open-inspect/shared/types/prompts";
+import { SESSION_OWNER_ONLY_REASON } from "@open-inspect/shared";
 import type { ClientInfo } from "../types";
 import type { SourceControlProviderName } from "../source-control";
 import type { SandboxLifecycle } from "../sandbox/lifecycle/manager";
@@ -46,6 +47,7 @@ import type { ParticipantService } from "./participant-service";
 import type { CallbackNotificationService } from "./callback-notification-service";
 import type { SessionStatusService } from "./session-status-service";
 import type { EnqueuePromptRequest } from "./enqueue-prompt-contract";
+import type { AutofixAuthorAdmission, AutofixFeedbackAuthor } from "./user-env-resolver";
 import { getAvatarUrl } from "./participant-service";
 import { resolveParticipantName } from "./participant-name";
 import type { AlarmScheduler, BackgroundTasks, SessionWebSocket } from "../platform-ports";
@@ -112,6 +114,17 @@ export class PromptRequestConflictError extends Error {
   constructor() {
     super("clientRequestId was already used for a different prompt");
     this.name = "PromptRequestConflictError";
+  }
+}
+
+/**
+ * A prompt from someone other than the session's owner (or, on a team-owned automation's run, a
+ * member of its team). Everyone who may read a session may still read it; only its owner steers it.
+ */
+export class SessionOwnerOnlyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SessionOwnerOnlyError";
   }
 }
 
@@ -185,12 +198,55 @@ export class SessionMessageQueue {
     private readonly defaultModel: ValidModel,
     private readonly prepareManagedMcp?: (messageId: string) => Promise<ManagedMcpExecution | null>,
     /** Records warnings the sandbox cannot give itself, once the prompt is running. */
-    private readonly reportManagedMcpWarnings?: (messageId: string) => void
+    private readonly reportManagedMcpWarnings?: (messageId: string) => void,
+    /**
+     * Why this canonical user may not prompt the session, or null. Only the session's owner (or a
+     * team-owned automation's team) may; null is an unidentified author, the session's own work.
+     */
+    private readonly getPromptAuthorRefusal?: (
+      authorUserId: string | null
+    ) => Promise<string | null>,
+    /** Whether Autofix may act on review feedback from this author, and as whom. */
+    private readonly admitAutofixAuthor?: (
+      author: AutofixFeedbackAuthor
+    ) => Promise<AutofixAuthorAdmission>
   ) {}
+
+  /** Refuses new work from anyone but the session's owner. */
+  private async assertPromptAuthorMaySteer(authorUserId: string | null): Promise<void> {
+    const refusal = await this.getPromptAuthorRefusal?.(authorUserId);
+    if (!refusal) return;
+    this.log.warn("prompt.enqueue", {
+      event: "prompt.enqueue",
+      outcome: SESSION_OWNER_ONLY_REASON,
+      user_id: authorUserId,
+    });
+    throw new SessionOwnerOnlyError(refusal);
+  }
 
   async enqueueAutofix(
     command: Extract<GitHubAutofixSessionCommand, { type: "enqueue_feedback" }>
   ): Promise<EnqueueAutofixResponse> {
+    // Autofix steers the session as its owner, so it acts only on the owner's own feedback and on
+    // the Open Inspect App's own reviews.
+    const author = await this.admitAutofixAuthor?.({
+      githubUserId: command.author.id,
+      login: command.author.login,
+      authorType: command.origin.authorType,
+    });
+    if (author?.kind === "refused") {
+      this.log.info("autofix.rejected", {
+        event: "autofix.rejected",
+        feedback_key: command.feedbackKey,
+        pull_request_number: command.pullRequest.number,
+        reason: SESSION_OWNER_ONLY_REASON,
+      });
+      // The Autofix service replies only to a person; another bot's review is skipped silently.
+      return { kind: "rejected", reason: SESSION_OWNER_ONLY_REASON };
+    }
+    // Admitted feedback acts for the owner, so the turn is admitted as theirs: work it starts, such
+    // as a child session and that child's prompts, runs as the owner's.
+    const ownerUserId = author?.kind === "admitted" ? author.ownerUserId : null;
     const session = this.repository.getSession();
     const userId = `github:${command.author.id}`;
     const harness = getValidHarnessOrDefault(session?.harness);
@@ -216,9 +272,9 @@ export class SessionMessageQueue {
           });
           return participant.id;
         },
-        // Review feedback relayed from GitHub is never anyone's own prompt, whatever account its
-        // reviewer maps to.
+        // Relayed review text is never anyone's own prompt for personal memory, whoever wrote it.
         authorCanonicalUserId: null,
+        admittedCanonicalUserId: ownerUserId,
         content: command.prompt,
         source: "github",
         status: "pending",
@@ -291,6 +347,7 @@ export class SessionMessageQueue {
     try {
       this.assertPromptableSession();
       this.assertSandboxAcceptingPrompts();
+      await this.assertPromptAuthorMaySteer(client.userId);
       let participant = this.participantRepository.getParticipantById(client.participantId);
       participant ??= this.participantService.getByUserId(client.userId);
       if (!participant) {
@@ -369,6 +426,15 @@ export class SessionMessageQueue {
         this.wsManager.send(ws, {
           type: "error",
           code: "HARNESS_MODEL_INCOMPATIBLE",
+          message: error.message,
+          clientRequestId: data.clientRequestId,
+        });
+        return;
+      }
+      if (error instanceof SessionOwnerOnlyError) {
+        this.wsManager.send(ws, {
+          type: "error",
+          code: SESSION_OWNER_ONLY_REASON,
           message: error.message,
           clientRequestId: data.clientRequestId,
         });
@@ -889,6 +955,8 @@ export class SessionMessageQueue {
   async enqueuePromptFromApi(
     data: EnqueuePromptRequest
   ): Promise<{ messageId: string; status: "queued"; deduplicated: boolean }> {
+    // The admitted canonical author, not the participant: a bot's actor or a token's owner.
+    await this.assertPromptAuthorMaySteer(data.canonicalUserId ?? null);
     this.assertPromptableSession();
     this.assertSandboxAcceptingPrompts();
     // A request id naming a prompt already queued is answered by enqueuePromptCore's

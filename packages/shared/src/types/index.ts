@@ -136,6 +136,14 @@ export {
   automationCapabilities,
   checkEnvironmentAccess,
   environmentCapabilities,
+  SESSION_OWNER_ONLY_REASON,
+  isTeamAutomationSession,
+  sharesTeamInteraction,
+  isSessionInteractor,
+  SESSION_INTERACTION_ACTIONS,
+  sessionInteractionDenial,
+  sessionOwnerOnlyMessage,
+  sessionOwnerOnlyRefusal,
 } from "./session-access";
 export type {
   SessionAction,

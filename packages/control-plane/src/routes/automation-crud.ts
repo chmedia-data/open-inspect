@@ -102,6 +102,7 @@ import { authorizeSessionTarget } from "./session-target-authorization";
 import { authorizeTeamRepositories } from "./workspace-repository-authorization";
 import {
   automationOwnerLock,
+  automationProviderPinOwnerOnly,
   automationTargetRepositories,
   validateAutomationMcpSelection,
 } from "./automation-mcp";
@@ -327,7 +328,8 @@ async function handleCreateAutomation(
   try {
     providerSelections = await parseAndValidateAutomationProviderSelections(
       ctx.db,
-      selectHarnessProviderSelections(harness, body.providerSelections ?? {})
+      selectHarnessProviderSelections(harness, body.providerSelections ?? {}),
+      { userId: resolvedUserId, ownerTeamId }
     );
   } catch (e) {
     if (e instanceof AutomationProviderSelectionError) return error(e.message, 400);
@@ -343,7 +345,10 @@ async function handleCreateAutomation(
   );
   if (harnessAuthIncompatibility) return error(harnessAuthIncompatibility.message, 400);
   try {
-    await validateHarnessAutomationAuth(ctx.db, harness, model, providerSelections);
+    await validateHarnessAutomationAuth(ctx.db, harness, model, providerSelections, {
+      userId: resolvedUserId,
+      ownerTeamId,
+    });
   } catch (cause) {
     if (
       cause instanceof HarnessAdmissionError ||
@@ -542,13 +547,19 @@ async function handleUpdateAutomation(
 
   let replacementProviderSelections: ModelProviderSelections | null = null;
   if (body.providerSelections !== undefined) {
+    const requestedSelections = selectHarnessProviderSelections(
+      getValidHarnessOrDefault(body.harness ?? existing.harness),
+      body.providerSelections
+    );
+    // The owner lock above already refused anyone else's edit of a pinned automation, so a pin
+    // here is new: only the owner, whose account it must be, may add it.
+    const pinOwnerOnly = automationProviderPinOwnerOnly(ctx, existing.user_id, requestedSelections);
+    if (pinOwnerOnly) return pinOwnerOnly;
     try {
       replacementProviderSelections = await parseAndValidateAutomationProviderSelections(
         ctx.db,
-        selectHarnessProviderSelections(
-          getValidHarnessOrDefault(body.harness ?? existing.harness),
-          body.providerSelections
-        )
+        requestedSelections,
+        { userId: existing.user_id, ownerTeamId: existing.owner_team_id }
       );
     } catch (e) {
       if (e instanceof AutomationProviderSelectionError) return error(e.message, 400);
@@ -647,7 +658,8 @@ async function handleUpdateAutomation(
         ctx.db,
         nextHarness,
         updatedSelection.model,
-        nextProviderSelections ?? {}
+        nextProviderSelections ?? {},
+        { userId: existing.user_id, ownerTeamId: existing.owner_team_id }
       );
   } catch (cause) {
     if (

@@ -309,7 +309,9 @@ export const TOOLS: ToolDefinition[] = [
     description:
       "Send a prompt to an existing session as the token's owner, the same as typing it in the " +
       "web app. It queues behind a prompt that is still running. Returns the messageId; follow " +
-      "the message's status with get_session_messages.",
+      "the message's status with get_session_messages. Only the session's owner may prompt it " +
+      "(on a team-owned automation's run, a member of its team); anyone else gets a 403 with " +
+      "reason_code not_session_owner.",
     inputSchema: {
       session_id: sessionId,
       content: z.string().min(1).describe("The prompt"),
@@ -337,7 +339,8 @@ export const TOOLS: ToolDefinition[] = [
     readOnly: false,
     description:
       "Stop the prompt a session is running, as the stop button in the web app does. The " +
-      "session and its sandbox stay; send_prompt continues it.",
+      "session and its sandbox stay; send_prompt continues it. Only the session's owner may " +
+      "stop it.",
     inputSchema: { session_id: sessionId },
     run: (client, args) => client.post(`/sessions/${encodeURIComponent(args.session_id)}/stop`, {}),
   }),
@@ -599,7 +602,8 @@ export const TOOLS: ToolDefinition[] = [
       "uses no permission the token was not granted, even where the automation's owner holds " +
       "it. The schedule is untouched — a manual run is an extra run, not a replacement for the " +
       "next scheduled one. Fails with 409 while a run of this automation is already active, " +
-      "and does not queue behind it.",
+      "and does not queue behind it. Fails with 403 automation_owner_locked when the " +
+      "automation is pinned to its owner's subscription account and you are not its owner.",
     inputSchema: { automation_id: automationId },
     run: (client, args) =>
       client.post(`/automations/${encodeURIComponent(args.automation_id)}/trigger`, {}),

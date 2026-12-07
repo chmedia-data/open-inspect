@@ -441,10 +441,13 @@ describe("managed MCP actual sandbox route + session authority", () => {
     { ...personal, withheld: "mcp_runtime_outdated" },
     { ...personal, id: "server-2", name: "wiki", withheld: "mcp_runtime_outdated" },
   ];
-  /** Sends one prompt to a connected sandbox whose launch recorded these servers. */
+  /**
+   * Sends one prompt to a connected sandbox whose launch recorded these servers, in a session
+   * Alice owns: only its owner may author a prompt in it.
+   */
   async function dispatch(servers: object[], author: object = {}) {
     const sessionName = `mcp-dispatch-${crypto.randomUUID()}`;
-    const { stub } = await initNamedSession(sessionName);
+    const { stub } = await initNamedSession(sessionName, { canonicalUserId: alice });
     await seedSandboxAuth(stub, { authToken: token, sandboxId: "allocation-1" });
     await queryDO(stub, "UPDATE sandbox SET mcp_servers = ?", JSON.stringify(servers));
     const { ws } = await openSandboxWs(sessionName, {

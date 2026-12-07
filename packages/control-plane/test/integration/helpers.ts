@@ -54,9 +54,25 @@ export async function seedActiveUser(userId: string): Promise<void> {
     .run();
 }
 
+/** The default owner of provider accounts seeded by integration tests. */
+export const PROVIDER_ACCOUNT_OWNER_ID = "provider-account-owner";
+
+/** Ensure a user row exists to own seeded provider accounts; returns its id. */
+export async function seedProviderAccountOwner(
+  userId: string = PROVIDER_ACCOUNT_OWNER_ID
+): Promise<string> {
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO users (id, display_name, created_at, updated_at) VALUES (?, ?, 1, 1)`
+  )
+    .bind(userId, "Provider Account Owner")
+    .run();
+  return userId;
+}
+
 const DEFAULT_WAIT_FOR_SANDBOX_STATUS_TIMEOUT_MS = 3000;
 export const INTEGRATION_WEBSOCKET_TIMEOUT_MS = 2000;
-const TEST_BROWSER_USER_ID = "11111111111111111111111111111111";
+/** The canonical user behind the default web browser session. */
+export const TEST_BROWSER_USER_ID = "11111111111111111111111111111111";
 const TEST_BROWSER_ACCOUNT_ID = "test-browser-account";
 const TEST_BROWSER_PROVIDER_SUBJECT = "583231";
 type InitialUserRole = BuiltInRoleKey;

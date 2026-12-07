@@ -108,6 +108,19 @@ export const SETTINGS_GROUPS = [
           import("./memories-settings").then((module) => module.MemoriesSettings)
         ),
       },
+      {
+        id: "provider-accounts",
+        label: "Accounts",
+        description: "Connect your own model provider subscriptions",
+        keywords: "provider authentication credentials subscription default personal",
+        icon: KeyIcon,
+        visibility: anyOf("provider_accounts.read"),
+        panel: lazyPanel(() =>
+          import("./provider-accounts-settings").then(
+            ({ ProviderAccountsSettings }) => ProviderAccountsSettings
+          )
+        ),
+      },
     ],
   },
   {
@@ -206,19 +219,6 @@ export const SETTINGS_GROUPS = [
         visibility: anyOf("models.preferences.manage"),
         panel: lazyPanel(() =>
           import("./models-settings").then(({ ModelsSettings }) => ModelsSettings)
-        ),
-      },
-      {
-        id: "provider-accounts",
-        label: "Accounts",
-        description: "Connect model provider subscriptions",
-        keywords: "provider authentication credentials",
-        icon: KeyIcon,
-        visibility: anyOf("provider_accounts.read"),
-        panel: lazyPanel(() =>
-          import("./provider-accounts-settings").then(
-            ({ ProviderAccountsSettings }) => ProviderAccountsSettings
-          )
         ),
       },
       {

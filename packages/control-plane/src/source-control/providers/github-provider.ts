@@ -342,6 +342,24 @@ export class GitHubSourceControlProvider implements SourceControlProvider {
     return permission === "write" || permission === "maintain" || permission === "admin";
   }
 
+  /** Post a top-level comment on a pull request as the GitHub App. */
+  async createPullRequestComment(
+    config: { owner: string; name: string; pullRequestNumber: number; body: string },
+    scope: CredentialScope
+  ): Promise<void> {
+    const operation = "create pull request comment";
+    const response = await this.appFetch(
+      `/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.name)}/issues/${
+        config.pullRequestNumber
+      }/comments`,
+      scope,
+      operation,
+      "application/vnd.github+json",
+      { method: "POST", body: JSON.stringify({ body: config.body }) }
+    );
+    if (!response.ok) throw await githubResponseError(response, operation);
+  }
+
   private async getPullRequestReviewFeedback(
     config: GitHubPullRequestFeedbackLocation,
     reviewId: string,
@@ -917,7 +935,8 @@ export class GitHubSourceControlProvider implements SourceControlProvider {
     path: string,
     scope: CredentialScope,
     operation: string,
-    accept: string
+    accept: string,
+    init?: { method: "POST"; body: string }
   ): Promise<Response> {
     if (!this.appConfig) {
       throw new SourceControlProviderError(
@@ -935,8 +954,9 @@ export class GitHubSourceControlProvider implements SourceControlProvider {
         Accept: accept,
         Authorization: `Bearer ${token}`,
         "User-Agent": this.userAgent,
+        ...(init ? { "Content-Type": "application/json" } : {}),
       };
-      let response = await fetchWithTimeout(`${GITHUB_API_BASE}${path}`, { headers });
+      let response = await fetchWithTimeout(`${GITHUB_API_BASE}${path}`, { headers, ...init });
       if (response.status === 401) {
         await invalidateInstallationTokenCache(
           env,
@@ -948,6 +968,7 @@ export class GitHubSourceControlProvider implements SourceControlProvider {
         });
         response = await fetchWithTimeout(`${GITHUB_API_BASE}${path}`, {
           headers: { ...headers, Authorization: `Bearer ${refreshedToken}` },
+          ...init,
         });
       }
       return response;

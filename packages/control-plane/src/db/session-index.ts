@@ -19,8 +19,11 @@ import { assertD1QueryParameterLimit, MAX_D1_QUERY_PARAMETERS } from "./query-li
 import type { TeamsEnforcementMode } from "../authorization/teams-enforcement";
 import {
   sessionModelProviderAuthSchema,
+  subscriptionProviderIdSchema,
   SUBSCRIPTION_PROVIDER_IDS,
+  type SessionSubscriptionAccount,
 } from "@open-inspect/shared/types/provider-accounts";
+import { isTeamAutomationSession } from "@open-inspect/shared";
 import type { Pinned } from "../session/pinned";
 import type { SessionSkillManifestInput } from "../session/skill-resolution";
 import {
@@ -45,6 +48,7 @@ import { INACTIVE_SESSION_STATUS_SQL } from "@open-inspect/shared/types/session-
 import { readStateFromRow, unreadSql, viewerReadStateRowSchema } from "./session-read-state";
 import {
   parseSessionRow,
+  SESSION_PROVIDER_ACCOUNT_BOUND_SQL,
   sessionRowSchema,
   toSessionFields as toEntry,
   type SessionRow,
@@ -126,6 +130,11 @@ export interface SessionEntry {
    */
   pullRequestSummary?: PullRequestSummary;
   readState?: SessionReadState;
+  /**
+   * Whether any provider is bound to a subscription account. Read by `get` and `getByIds`, which
+   * access control uses; absent from list rows.
+   */
+  providerAccountBound?: boolean;
 }
 
 /** Declarative fields used only when creating a session index row. */
@@ -213,6 +222,16 @@ function normalizeSessionRepositoryFields(session: SessionEntry): {
 }
 
 /** D1-backed session index and viewer-specific list projection. */
+/** A team-owned automation's run was about to be bound to a person's subscription account. */
+export class TeamAutomationSubscriptionError extends Error {
+  constructor() {
+    super(
+      "A team-owned automation's session runs on API keys only, never on a subscription account"
+    );
+    this.name = "TeamAutomationSubscriptionError";
+  }
+}
+
 export class SessionIndexStore {
   constructor(private readonly db: SqlDatabase) {}
 
@@ -240,6 +259,17 @@ export class SessionIndexStore {
     }
     if (session.providerAuth && !isCompleteProviderAuth(session.providerAuth)) {
       throw new Error("Session provider auth snapshot must include every subscription provider");
+    }
+    // A team-owned automation's run is steered by every member of its team, so it must never run
+    // on one person's subscription seat. Admission already refuses such a pin; this holds the line.
+    if (
+      isTeamAutomationSession({
+        ownerTeamId: session.ownerTeamId,
+        automationId: session.automationId ?? null,
+      }) &&
+      session.providerAuth?.some((auth) => auth.authMode === "provider_account")
+    ) {
+      throw new TeamAutomationSubscriptionError();
     }
 
     const sessionStmt = this.db
@@ -461,7 +491,10 @@ export class SessionIndexStore {
   }
 
   async get(id: string): Promise<SessionEntry | null> {
-    const result = await this.db.prepare("SELECT * FROM sessions WHERE id = ?").bind(id).first();
+    const result = await this.db
+      .prepare(`SELECT *, ${SESSION_PROVIDER_ACCOUNT_BOUND_SQL} FROM sessions WHERE id = ?`)
+      .bind(id)
+      .first();
 
     const row = parseSessionRow(result);
     return row ? toEntry(row) : null;
@@ -473,7 +506,11 @@ export class SessionIndexStore {
     for (let offset = 0; offset < uniqueIds.length; offset += MAX_D1_QUERY_PARAMETERS) {
       const ids = uniqueIds.slice(offset, offset + MAX_D1_QUERY_PARAMETERS);
       const rows = await this.db
-        .prepare(`SELECT * FROM sessions WHERE id IN (${ids.map(() => "?").join(", ")})`)
+        .prepare(
+          `SELECT *, ${SESSION_PROVIDER_ACCOUNT_BOUND_SQL} FROM sessions WHERE id IN (${ids
+            .map(() => "?")
+            .join(", ")})`
+        )
         .bind(...ids)
         .all();
       for (const value of rows.results) {
@@ -482,6 +519,25 @@ export class SessionIndexStore {
       }
     }
     return result;
+  }
+
+  /** Which of these sessions have any provider bound to a subscription account. */
+  async listProviderAccountBound(sessionIds: readonly string[]): Promise<ReadonlySet<string>> {
+    const bound = new Set<string>();
+    const uniqueIds = [...new Set(sessionIds)];
+    for (let offset = 0; offset < uniqueIds.length; offset += MAX_D1_QUERY_PARAMETERS) {
+      const ids = uniqueIds.slice(offset, offset + MAX_D1_QUERY_PARAMETERS);
+      const rows = await this.db
+        .prepare(
+          `SELECT DISTINCT session_id FROM session_model_provider_auth
+           WHERE auth_mode = 'provider_account'
+             AND session_id IN (${ids.map(() => "?").join(", ")})`
+        )
+        .bind(...ids)
+        .all<{ session_id: string }>();
+      for (const row of rows.results ?? []) bound.add(row.session_id);
+    }
+    return bound;
   }
 
   private async getProviderAuth(sessionId: string): Promise<SessionModelProviderAuthInput[]> {
@@ -503,6 +559,30 @@ export class SessionIndexStore {
       throw new Error(`Session provider auth snapshot is incomplete for session ${sessionId}`);
     }
     return providerAuth;
+  }
+
+  /**
+   * The subscription accounts the session's providers are bound to, each with its owner. An
+   * account missing from the table reads as ownerless, so it is no one's to use.
+   */
+  async listSubscriptionAccounts(sessionId: string): Promise<SessionSubscriptionAccount[]> {
+    const result = await this.db
+      .prepare(
+        `SELECT auth.provider, account.owner_user_id, owner.display_name AS owner_display_name
+         FROM session_model_provider_auth AS auth
+         LEFT JOIN model_provider_accounts AS account
+           ON account.id = auth.provider_account_id
+         LEFT JOIN users AS owner ON owner.id = account.owner_user_id
+         WHERE auth.session_id = ? AND auth.auth_mode = 'provider_account'
+         ORDER BY auth.provider`
+      )
+      .bind(sessionId)
+      .all<{ provider: string; owner_user_id: string | null; owner_display_name: string | null }>();
+    return (result.results ?? []).map((row) => ({
+      provider: subscriptionProviderIdSchema.parse(row.provider),
+      ownerUserId: row.owner_user_id,
+      ownerDisplayName: row.owner_display_name,
+    }));
   }
 
   async getProviderAuthForProvider(

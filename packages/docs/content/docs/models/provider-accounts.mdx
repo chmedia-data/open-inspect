@@ -1,45 +1,67 @@
 ---
 title: Provider accounts and API keys
-description: Connect ChatGPT, SuperGrok, and Claude subscriptions as installation-wide provider accounts, set defaults for unattended sessions, and manage account lifecycle.
-audience: admin
+description: Connect your own ChatGPT, SuperGrok, or Claude subscription as a personal provider account, choose your defaults for interactive and unattended sessions, and manage the account lifecycle.
+audience: user
 owner: security
 status: published
-lastReviewed: "2026-10-26"
+lastReviewed: "2026-12-04"
 relatedCode:
   - packages/shared/src/types/provider-accounts.ts
+  - packages/shared/src/rbac.ts
   - packages/shared/src/harnesses.ts
   - packages/web/src/components/settings/provider-accounts-settings.tsx
   - packages/web/src/components/settings/provider-device-authorization-dialog.tsx
   - packages/web/src/components/settings/provider-authorization-code-dialog.tsx
   - packages/web/src/components/provider-auth-controls.tsx
+  - packages/web/src/components/automations/automation-form.tsx
+  - packages/control-plane/src/routes/model-provider-accounts.ts
+  - packages/control-plane/src/session/provider-account-resolution.ts
   - docs/OPENAI_MODELS.md
   - docs/GROK_MODELS.md
   - docs/CLAUDE_AGENT.md
   - docs/SECRETS.md
 ---
 
-This page shows you how to authenticate model providers with either an API key or a connected subscription account, and how those accounts behave across sessions, automations, and their lifecycle.
+This page shows you how to authenticate model providers with either an API key or a connected subscription account, who may use a connected account, and how accounts behave across sessions, bots, automations, and their lifecycle.
 
-![Settings, Accounts: connected Claude, ChatGPT, and SuperGrok accounts, each Ready and default for automation, and the Automated sessions credential pickers](/images/models/provider-accounts.webp "Settings › Accounts: connected provider accounts and which credential automated sessions use.")
+![Settings, Accounts: your connected Claude, ChatGPT, and SuperGrok accounts and your per-provider defaults](/images/models/provider-accounts.webp "Settings › Accounts: your connected provider accounts and your defaults.")
 
 ## Two ways to authenticate a provider
 
 | Mode              | How it is configured                                                                                                                                                                 | Where it applies                                                                                                                         |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | API key           | Add the provider's key as a global, repository, or environment secret under Settings › Secrets (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`, and the opt-in provider keys). | Every provider. The only option for OpenCode Zen, OpenCode Go, Kimi Coding Plan, Z.AI Coding Plan, and DeepSeek.                         |
-| Connected account | Connect a subscription under Settings › Accounts (provider accounts). Credentials stay in the control plane, encrypted and write-only.                                               | OpenAI (ChatGPT) on OpenCode and Codex sessions; xAI (SuperGrok) on OpenCode sessions; Anthropic (Claude) on Claude Agent sessions only. |
+| Connected account | Connect your own subscription under Settings › Accounts (provider accounts). Credentials stay in the control plane, encrypted and write-only.                                        | OpenAI (ChatGPT) on OpenCode and Codex sessions; xAI (SuperGrok) on OpenCode sessions; Anthropic (Claude) on Claude Agent sessions only. |
 
-Provider accounts are installation-wide: every admitted user can select them, and they are not scoped to a repository or private to whoever connected them. Viewing the page needs `provider_accounts.read`; connecting and managing accounts needs `provider_accounts.manage`.
+## Accounts are personal
+
+A connected account belongs to the person who connected it, and only that person can run sessions on it. Subscription seats are licensed to a named holder: an Anthropic Team plan seat, a ChatGPT plan, or a SuperGrok subscription may only be used by the person it was issued to. OpenInspect enforces that for every provider:
+
+- There is no workspace or team account and no shared default. Each person connects their own subscription.
+- The owner is fixed when the account is connected and cannot be changed or transferred. To move a subscription to someone else, archive the account and let the new holder connect it.
+- An account cannot be connected twice. If another member already connected the same provider identity, connecting it fails with `This provider account is already connected by another member`.
+- Administrators can see and stop other people's accounts, but cannot run sessions on them.
+- A session that runs on a connected account accepts prompts only from that account's owner. See [Who can prompt a session](#who-can-prompt-a-session).
+
+## Permissions
+
+| Permission                     | Granted to                   | What it allows                                                                                                                                                                         |
+| ------------------------------ | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provider_accounts.read`       | Member, Administrator, Owner | Open Settings › Accounts and list your own accounts and defaults.                                                                                                                      |
+| `provider_accounts.manage_own` | Member, Administrator, Owner | Connect accounts, which you then own, and on your own accounts: rename, verify, reconnect, disable, enable, archive, and choose your defaults.                                         |
+| `provider_accounts.manage`     | Administrator, Owner         | See every member's accounts, flagged as not usable by you, and disable, enable, or archive them. Renaming, verifying, reconnecting, and choosing defaults stay with the account owner. |
+
+A personal access token never carries `provider_accounts.manage_own` or `provider_accounts.manage`, so accounts can only be connected and managed from the web app.
 
 ## Prerequisites
 
-- The `provider_accounts.manage` permission (Owner or Administrator).
-- A subscription that is entitled to the models you plan to enable. Entitlement is decided by the provider, not by OpenInspect.
-- For Grok models, the **xAI / SuperGrok** group enabled under Settings › Models. See [Choosing a model](/models/choosing-a-model).
+- The `provider_accounts.manage_own` permission (Member, Administrator, or Owner).
+- A subscription of your own that is entitled to the models you plan to use. Entitlement is decided by the provider, not by OpenInspect.
+- For Grok models, the xAI / SuperGrok group enabled under Settings › Models. See [Choosing a model](/models/choosing-a-model).
 
 ## Connect an account
 
-Open Settings › Accounts (provider accounts) and choose **Add account**, then the subscription to connect.
+Open Settings › Accounts (provider accounts), choose Connect, then the subscription to connect. The new account is yours, and it becomes your default for that provider if you have none yet.
 
 <Tabs items={["ChatGPT (OpenAI)","SuperGrok (xAI)","Claude (Anthropic)"]}>
 <Tab value="ChatGPT (OpenAI)">
@@ -89,55 +111,87 @@ The account is created as **Claude account**. Use **Rename** afterwards.
 </Tab>
 </Tabs>
 
-## Account list
+## The accounts page
 
-Each connected account shows its name, subscription, a status badge (**Ready**, **Reconnect required**, or **Disabled**), a **Default for automation** badge when it is the provider default and automated sessions use it, and when it was last verified and last used.
+Settings › Accounts has up to three sections:
 
-## Default account and automated sessions
+| Section                 | Who sees it                                   | Contents                                                                                                                                                                         |
+| ----------------------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Your accounts           | Everyone with `provider_accounts.read`        | Your accounts, each with its name, subscription, status (Ready, Reconnect required, or Disabled), a Your default badge, Owner: You, and when it was last verified and last used. |
+| Your defaults           | Everyone with `provider_accounts.read`        | One row per provider with your Default account and the Bot sessions setting. See [Your defaults](#your-defaults).                                                                |
+| Other members' accounts | Holders of `provider_accounts.manage`, if any | Everyone else's accounts with their owner's name, labelled Not usable by you.                                                                                                    |
 
-Each provider can have one default account. Choose **Make default** on an active account. The default is what an interactive session uses when its authentication selector is left on the provider policy.
+## Your defaults
 
-The **Automated sessions** section sets, per provider, the **Automated authentication** used by sessions started by automations, bots, and other agents (this is the provider's unattended mode):
+Each person has at most one default account per provider, and it is always one of their own active accounts. Under Your defaults, per provider:
 
-| Option                       | Effect                                                                       |
-| ---------------------------- | ---------------------------------------------------------------------------- |
-| **Use default: `<account>`** | Slack, GitHub, Linear, and unpinned automation runs use the default account. |
-| **No account (API key)**     | Unattended launches keep using the API key from secrets.                     |
+| Setting         | Choices                                       | Effect                                                                                                                                                        |
+| --------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Default account | No default (API key), or one of your accounts | What your sessions use when you do not pick an account. No default (API key) clears it. You can also choose Make default from an account's More actions menu. |
+| Bot sessions    | Use my default account, or Use the API key    | Whether sessions started for you without you in the loop (Slack, GitHub, and Linear bots, and other unattended launches) also use your default account.       |
 
-Until a provider has a default the section reads **No default account selected**.
+Bot sessions is available once a default is set. Without a default, those sessions use the API key.
 
-Defaults are resolved when a session starts. Changing a default never moves an existing session to a different account.
+Disabling or archiving an account removes it as its owner's default. Defaults are resolved when a session starts; changing a default never moves an existing session to a different account. Automations never use defaults; see [Select authentication per automation](#select-authentication-per-automation).
 
-<Callout type="info" title="Anthropic defaults reach only Claude Agent">
-  A default Claude account applies to Claude Agent sessions, including automations configured for
-  Claude Agent. Automations and the GitHub, Linear, and Slack integrations can select their harness,
-  so switching an integration to Claude Agent lets its usage draw on the default account. Slack
-  users can also pick Claude Agent in the Slack app's Home tab, which does the same even when the
-  Slack harness setting is OpenCode. Set **Automated authentication** for Claude to **No account
-  (API key)** if you want Claude Agent automations and integrations on an API key while interactive
-  Claude Agent sessions pick the account.
+<Callout type="info" title="A Claude default reaches only Claude Agent">
+  Your default Claude account applies to your Claude Agent sessions. The GitHub, Linear, and Slack
+  integrations can run Claude Agent, so a session one of them starts for you can draw on your
+  account when Bot sessions is set to Use my default account. Set it to Use the API key to keep
+  integration sessions on the API key while your interactive Claude Agent sessions use the account.
 </Callout>
+
+## How a session picks its credential
+
+For each provider, a new session resolves its credential in this order:
+
+1. An explicit choice made when the session is created. It must be one of the creator's own active accounts, or No account.
+2. The creator's own default for that provider. For bot and other unattended sessions this applies only when Bot sessions is Use my default account.
+3. The provider's API key from the session's secret scope. On OpenCode, OpenAI and xAI first fall back to legacy scoped OAuth where it still exists; see [Legacy scoped OAuth](#legacy-scoped-oauth).
+
+Who counts as the creator:
+
+- Interactive sessions: the person who starts them.
+- Personal access token sessions: the token's owner, resolved as an interactive session of theirs.
+- Slack, GitHub, and Linear sessions: the person whose message, mention, or assignment triggered the session, and only their own account or default. If the trigger cannot be matched to a member, no account is used.
+- Child sessions: the person who created the child. A child keeps its parent's account only if that person owns it; otherwise its credential is resolved again for that person.
 
 ## Select authentication per session
 
-When you create a session with an OpenAI, xAI, or Anthropic model, the composer's **Session options** menu has an **authentication** entry for that provider with three kinds of choice:
+When you create a session with an OpenAI, xAI, or Anthropic model, the composer's Session options menu has an authentication entry for that provider:
 
-| Choice                                         | Meaning                                                                                        |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| **Use default: `<account>`** (provider policy) | Follow the provider default at create time. Shown as **Use default** when there is no default. |
-| A named account                                | Pin that active account for the session.                                                       |
-| **No account**                                 | Use API-key mode: the provider's key from the session's secret scope.                          |
+| Choice                    | Meaning                                                                                              |
+| ------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Your default: `<account>` | Follow your own default when the session is created. Shown as Your default when you have no default. |
+| One of your accounts      | Pin that active account for the session. Only your own accounts are offered, never another member's. |
+| No account                | Use API-key mode: the provider's key from the session's secret scope.                                |
 
-The choice is fixed when the session is created. Child sessions inherit their parent's pinned authentication. A harness that cannot use accounts for the provider offers none: on OpenCode the Anthropic control reads `OpenCode runs Anthropic on its API key; connected accounts are not offered.`
+The choice is fixed when the session is created. A harness that cannot use accounts for the provider offers none: on OpenCode the Anthropic control reads `OpenCode runs Anthropic on its API key; connected accounts are not offered.`
+
+## Who can prompt a session
+
+Only a session's owner can prompt it, open its sandbox, or stop and archive it, whatever it runs on. On a session that runs on your account, that owner is you, so nobody else can steer your subscription or reach its credentials through the terminal. See [Who can interact with a session](/sessions/multiplayer-and-sharing#who-can-interact-with-a-session) for the full rule, the refusal message, and how each entry point reports it.
+
+Two checks stay in place behind that rule. The control plane refuses to hand a session's account credential to its sandbox unless the session's creator owns the account, and a team-owned automation's session can never be bound to a subscription account, because every member of its team may steer it.
 
 ## Select authentication per automation
 
-The automation editor has a **Provider authentication** section with the same control for every subscription provider, labeled **Use defaults when each run starts**:
+Automations run on API keys unless you pin an account. The automation editor's Provider authentication section has a control for every subscription provider:
 
-- Leave it on **Use defaults when each run starts** to resolve the current default and automated-authentication setting on every run.
-- Choose an account or **No account** to pin that choice for future runs.
+- Not pinned: API key is the default. Runs use the provider's API key and never fall back to anyone's default account.
+- You can pin one of your own accounts on an automation you own personally (one without an owning team). Every run checks that the automation's owner still owns the pinned account, and fails with an error if not.
+- Team-owned automations run on API keys only. A subscription account belongs to one person, so it cannot be pinned to a team's automation, and saving one with an account pin fails with `Team-owned automations run on API keys only; a subscription account belongs to one person`.
 
 Pins are retained when the configured model changes and apply only to future sessions. Switching the automation's harness drops any pin the new harness cannot honor. See [Your first automation](/automations/first-automation).
+
+A pin acts as its owner, the same way a personal MCP server does, so a pinned automation is locked to its owner:
+
+- Only the owner, signed in as themselves, can pin an account. An administrator editing someone else's automation cannot pin any account to it, their own included; the request fails with `provider_account_owner_only`.
+- While an account is pinned, only the owner can edit or resume the automation. Anyone else, administrators included, gets `automation_owner_locked`, but can still pause or delete it. Resuming restarts scheduled runs on the owner's subscription, so it is refused with `This automation runs on its owner's <subscription> account, so only its owner can resume it.` and the web app shows Resume disabled with that reason.
+- The executor cannot change while an account is pinned. The owner switches the provider to API key first.
+- Only the owner can trigger a pinned automation manually. A manual run executes as whoever triggers it, and the automation runs on its owner's subscription, so anyone else, administrators included, is refused with `automation_owner_locked` and the message `This automation runs on its owner's <subscription> account, so only its owner can trigger it manually.` This covers the web app's Trigger Now control, which is shown disabled with that reason, `oi automations trigger`, and the MCP server's `trigger_automation`.
+- Scheduled runs, one-shot runs, launch retries, and runs started by a Slack, Linear, GitHub, Sentry, or webhook event execute as the owner, so they keep running on the pinned account whoever sent the event. A Slack reply from anyone but the owner cannot steer the run's session, as described in [Who can prompt a session](#who-can-prompt-a-session); it is evaluated as a new trigger instead.
+- Should a run of a pinned automation ever execute as someone other than the owner, it runs every provider on its API key, never on the owner's account.
 
 ## What account mode does to the sandbox
 
@@ -168,32 +222,54 @@ sequenceDiagram
 
 ## Lifecycle actions
 
-Actions live in each account's **More actions** menu.
+Actions live in each account's More actions menu. Owner actions appear only on your own accounts; holders of `provider_accounts.manage` also get Disable, Enable, and Archive on other members' accounts.
 
-| Action              | When offered                                              | Effect                                                                                                                                                                                                                |
-| ------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Verify**          | ChatGPT and SuperGrok accounts that are **Ready**         | Checks the stored credential against the provider and updates **Verified**. Not offered for Claude accounts.                                                                                                          |
-| **Reconnect**       | Any account (a button on **Reconnect required** accounts) | Repeats the connection flow and replaces the stored credential. Keeps the name and, for ChatGPT, must authenticate the same OpenAI identity. Bound sessions carry on. Reconnecting a disabled account reactivates it. |
-| **Make default**    | Active accounts that are not the provider default         | Makes this the provider default.                                                                                                                                                                                      |
-| **Rename**          | Any account                                               | Changes the display name.                                                                                                                                                                                             |
-| **Copy account ID** | Accounts with a recorded external identity                | Copies the provider's account id.                                                                                                                                                                                     |
-| **Disable**         | Active accounts                                           | Stops new sessions and new access hand-outs. Shown as **Disabled**; **Enable** restores it.                                                                                                                           |
-| **Enable**          | Disabled accounts                                         | Returns the account to **Ready**.                                                                                                                                                                                     |
-| **Archive**         | Any account                                               | Retires the account permanently. It cannot be reconnected.                                                                                                                                                            |
+| Action          | Who                                 | When offered                                          | Effect                                                                                                                                                                                                                |
+| --------------- | ----------------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Verify          | Owner                               | ChatGPT and SuperGrok accounts that are Ready         | Checks the stored credential against the provider and updates Verified. Not offered for Claude accounts.                                                                                                              |
+| Reconnect       | Owner                               | Any account (a button on Reconnect required accounts) | Repeats the connection flow and replaces the stored credential. Keeps the name and, for ChatGPT, must authenticate the same OpenAI identity. Bound sessions carry on. Reconnecting a disabled account reactivates it. |
+| Make default    | Owner                               | Active accounts that are not your default             | Makes this your default for the provider.                                                                                                                                                                             |
+| Rename          | Owner                               | Any account                                           | Changes the display name.                                                                                                                                                                                             |
+| Copy account ID | Anyone who sees the menu            | Accounts with a recorded external identity            | Copies the provider's account id.                                                                                                                                                                                     |
+| Disable         | Owner or `provider_accounts.manage` | Active accounts                                       | Stops new sessions and new access hand-outs, and removes the account as its owner's default. Shown as Disabled; Enable restores it.                                                                                   |
+| Enable          | Owner or `provider_accounts.manage` | Disabled accounts that have an owner                  | Returns the account to Ready. It does not restore a removed default.                                                                                                                                                  |
+| Archive         | Owner or `provider_accounts.manage` | Any account                                           | Retires the account permanently and removes it as its owner's default. It cannot be reconnected.                                                                                                                      |
 
-Before **Disable** or **Archive**, the confirmation warns that running sessions may retain issued access until it expires (for Claude, until the sandbox exits) and that defaults and pinned automations that reference the account must be updated first. A provider's default account cannot be disabled or archived; reconnect it in place or choose **Make default** on another account first.
+Before Disable or Archive, the confirmation warns that running sessions may retain issued access until it expires (for Claude, until the sandbox exits). Automations pinned to a disabled or archived account fail on their next run until the pin is changed.
 
 Effect on sessions bound to the account:
 
-- **Running turn**: finishes on the access it already holds. Disabling or archiving blocks future broker calls, but a token already issued to a running sandbox remains usable until it expires or the sandbox exits.
-- **Next prompt**: a disabled or **Reconnect required** account fails the prompt with reconnect guidance; an archived account fails it with guidance to start a new session with another account or an API key.
-- **Reconnect**: nothing fails; the next sandbox start fetches the new credential.
+- Running turn: finishes on the access it already holds. Disabling or archiving blocks future broker calls, but a token already issued to a running sandbox remains usable until it expires or the sandbox exits.
+- Next prompt: a disabled or Reconnect required account fails the prompt with reconnect guidance; an archived account fails it with guidance to start a new session with another account or an API key.
+- Reconnect: nothing fails; the next sandbox start fetches the new credential.
 
 For Claude accounts, reconnecting, disabling, and archiving change only what OpenInspect stores. Revoking the token itself happens at Anthropic.
 
+## Migration from shared accounts
+
+Provider accounts used to be installation-wide, with one workspace default per provider. When the installation was upgraded to personal accounts:
+
+- Each existing account became personal to the member who connected it.
+- Accounts with no recorded creator were disabled. They are usable by no one, show Owner: No owner, cannot be enabled again, and can only be archived. The subscription holder can connect the subscription again as their own account.
+- Each workspace default became the default of the member who connected that account.
+- Automation pins were kept only where the automation is owned by a person (no owning team) who also owns the pinned account. Every other pin, including every pin on a team-owned automation, was switched to the API key.
+- Every session bound to an account that its creator does not own was deleted, together with its index entries, collaborators, and pull request links. That includes sessions on an account with no recorded creator and sessions with no recorded creator at all. Such sessions ran on a seat that was not their creator's, so they were removed rather than repaired. Sessions on API keys or legacy scoped OAuth, and sessions on their creator's own account, were kept. A child of a deleted session was kept and detached from it.
+- Custom roles that held `provider_accounts.read` or `provider_accounts.manage` were also granted `provider_accounts.manage_own`, so their members can connect their own accounts.
+
+<Callout type="warn" title="Seats an administrator connected for someone else">
+  An account is owned by whoever connected it. If an administrator connected another person's
+  subscription, the administrator now owns that seat, and the seat holder cannot run sessions on it.
+  Before the seat holder reconnects the subscription as their own, an administrator must archive
+  that account: the same provider identity cannot be connected twice.
+</Callout>
+
+When two members are merged, the surviving member takes over the merged member's accounts. Where both had a default for the same provider, the surviving member's default is kept.
+
 ## Legacy scoped OAuth
 
-Sessions created before provider accounts can remain pinned to legacy scoped OpenAI or xAI OAuth stored as secrets. Both systems coexist: existing sessions keep their legacy binding, and a provider default affects only sessions created afterwards. When a new session has no explicit choice and no provider default, it keeps the legacy behavior, with the API key as the fallback when no legacy refresh token resolves.
+Sessions created before provider accounts can remain pinned to legacy scoped OpenAI or xAI OAuth stored as secrets. Both systems coexist: existing sessions keep their legacy binding, and a default affects only sessions created afterwards. When a new interactive or bot session has no explicit choice and its creator has no default, it keeps the legacy behavior, with the API key as the fallback when no legacy refresh token resolves.
+
+Automations never use legacy scoped OAuth. An unpinned provider on an automation always runs on its API key, even where a shared ChatGPT or SuperGrok OAuth secret is still configured.
 
 Settings › Accounts (provider accounts) lists remaining legacy key locations under **Legacy OAuth credentials**, across global, repository, and environment scopes:
 
@@ -213,15 +289,27 @@ Remove them only after the legacy-bound sessions that depend on them are no long
 
 <Accordions>
   <Accordion title='"Token refresh failed", "unauthorized", or "invalid_grant"'>
-    The provider's grant was revoked, expired, or rotated elsewhere. Use **Reconnect** on the
-    account and complete the same authorization flow. Reconnect must authenticate the same identity;
-    connect a new account if the identity changed.
+    The provider's grant was revoked, expired, or rotated elsewhere. The account's owner uses
+    Reconnect and completes the same authorization flow. Reconnect must authenticate the same
+    identity; connect a new account if the identity changed.
+
+</Accordion>
+  <Accordion title='"This provider account is already connected by another member"'>
+    Another member already connected the same provider identity, and an account has exactly one
+    owner. Only the person the subscription belongs to should connect it. If the existing
+    account is stale, an administrator can archive it so the right person can connect it.
 
 </Accordion>
   <Accordion title="A session uses API-key mode unexpectedly">
-    Check the session's or automation's authentication selector, then the provider's default account
-    and **Automated authentication**. Without a default or an explicit choice, new sessions keep the
-    legacy or API-key behavior.
+    Check the session's or automation's authentication selector, then your Default account and
+    Bot sessions under Your defaults. Automations without a pin, team-owned automations,
+    and sessions whose trigger is not matched to a member always use the API key. Without a
+    default or an explicit choice, new sessions keep the legacy or API-key behavior.
+
+</Accordion>
+  <Accordion title="An automation run fails because of its pinned account">
+    Each run checks that the automation's owner still owns the pinned account and that it is
+    active. Repin it to one of the owner's own accounts or set it to Not pinned: API key.
 
 </Accordion>
   <Accordion title="The provider rejects the model or account">
@@ -230,8 +318,8 @@ Remove them only after the legacy-bound sessions that depend on them are no long
 
 </Accordion>
   <Accordion title='"Unavailable account" appears in a selector'>
-    The pinned account is disabled, archived, or no longer exists. Pick another account or **No
-    account**, and update any automation that pins it.
+    The pinned account is disabled, archived, no longer exists, or is not yours. Pick one of your
+    own accounts or No account, and update any automation that pins it.
 
 </Accordion>
   <Accordion title='"Model not found" in API-key mode'>

@@ -14,7 +14,7 @@ import type { SqlDatabase, SqlStatement } from "../../src/db/sql-database";
 import { ProviderDeviceAuthorizationFinalizer } from "../../src/model-provider-accounts/device-authorization-finalizer";
 import { ProviderDeviceAuthorizationService } from "../../src/model-provider-accounts/device-authorization-service";
 import { cleanD1Tables } from "./cleanup";
-import { serviceFetch } from "./helpers";
+import { seedProviderAccountOwner, serviceFetch, TEST_BROWSER_USER_ID } from "./helpers";
 
 const ACCOUNT_ID = "22".repeat(16);
 
@@ -48,14 +48,20 @@ async function makeDue(id: string): Promise<void> {
     .run();
 }
 
-async function seedAccount(externalAccountId = "acct-integration"): Promise<void> {
+/** A reconnect target owned by the browser user who drives the device authorization routes. */
+async function seedAccount(
+  externalAccountId = "acct-integration",
+  owner = TEST_BROWSER_USER_ID
+): Promise<void> {
   const now = Date.now();
+  const ownerUserId = await seedProviderAccountOwner(owner);
   await env.DB.prepare(
     `INSERT INTO model_provider_accounts
-      (id, provider, display_name, external_account_id, status, created_at, updated_at)
-     VALUES (?, 'openai', 'Preserved name', ?, 'reconnect_required', ?, ?)`
+      (id, provider, display_name, external_account_id, status, owner_user_id, created_at,
+       updated_at)
+     VALUES (?, 'openai', 'Preserved name', ?, 'reconnect_required', ?, ?, ?)`
   )
-    .bind(ACCOUNT_ID, externalAccountId, now, now)
+    .bind(ACCOUNT_ID, externalAccountId, ownerUserId, now, now)
     .run();
   await new ProviderCredentialStore(env.DB, env.PROVIDER_ACCOUNTS_ENCRYPTION_KEY!).create({
     providerAccountId: ACCOUNT_ID,
@@ -156,10 +162,12 @@ describe("provider account device authorization routes", () => {
       reconnectedExisting: false,
     });
 
+    expect(connectedBody.account).toMatchObject({ ownerUserId: TEST_BROWSER_USER_ID });
     const providerDefault = await env.DB.prepare(
-      "SELECT provider_account_id, unattended_mode FROM model_provider_account_defaults WHERE provider = 'xai'"
-    ).first<{ provider_account_id: string; unattended_mode: string }>();
+      "SELECT user_id, provider_account_id, unattended_mode FROM user_model_provider_defaults WHERE provider = 'xai'"
+    ).first<{ user_id: string; provider_account_id: string; unattended_mode: string }>();
     expect(providerDefault).toEqual({
+      user_id: TEST_BROWSER_USER_ID,
       provider_account_id: connectedBody.account.id,
       unattended_mode: "provider_account",
     });
@@ -216,6 +224,48 @@ describe("provider account device authorization routes", () => {
         count: number;
       }>()
     ).toEqual({ count: 1 });
+  });
+
+  it("refuses a create whose trusted identity another member already connected", async () => {
+    await ensureAuthenticatedUser();
+    await seedAccount("acct-integration", "other-member");
+    const { result } = await start({ operation: "create", displayName: "Must not attach" });
+    await makeDue(result.transactionId);
+    const response = await request(
+      `/model-provider-accounts/openai/device-authorizations/${result.transactionId}/poll`,
+      "POST"
+    );
+
+    await expect(response.json()).resolves.toMatchObject({ status: "failed" });
+    expect(
+      await env.DB.prepare(
+        "SELECT id, owner_user_id, display_name FROM model_provider_accounts"
+      ).all()
+    ).toMatchObject({
+      results: [{ id: ACCOUNT_ID, owner_user_id: "other-member", display_name: "Preserved name" }],
+    });
+    const credential = await new ProviderCredentialStore(
+      env.DB,
+      env.PROVIDER_ACCOUNTS_ENCRYPTION_KEY!
+    ).readCredentialState(ACCOUNT_ID, "openai");
+    expect(credential).toMatchObject({
+      credentialVersion: 1,
+      payload: { refreshToken: "old-secret" },
+    });
+  });
+
+  it("refuses to start a reconnect of another member's account", async () => {
+    await ensureAuthenticatedUser();
+    await seedAccount("acct-integration", "other-member");
+
+    const { response } = await start({ operation: "reconnect", providerAccountId: ACCOUNT_ID });
+
+    expect(response.status).toBe(404);
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM model_provider_account_authorizations"
+      ).first<{ count: number }>()
+    ).toEqual({ count: 0 });
   });
 
   it("allows only one processing claim across concurrent polls", async () => {

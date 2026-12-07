@@ -178,6 +178,10 @@
       "import": "./dist/types/provider-accounts.js",
       "types": "./dist/types/provider-accounts.d.ts"
     },
+    "./types/session-access": {
+      "import": "./dist/types/session-access.js",
+      "types": "./dist/types/session-access.d.ts"
+    },
     "./types/websocket": {
       "import": "./dist/types/websocket.js",
       "types": "./dist/types/websocket.d.ts"

@@ -22,7 +22,7 @@ This page defines the terms you will meet everywhere else in these docs.
 
 ## Session
 
-A session is the unit of work: one conversation with the agent about one target. It is a durable record that holds your prompts, the event timeline, artifacts, participants, and a reference to the current sandbox. It survives your browser closing and outlives any single sandbox. Ownership, visibility (Team, Workspace, or Private), collaborators, and workspace permissions determine access; reading does not automatically permit prompting. Prompting requires collaboration permission and session access, including current owning-team membership for team-owned sessions. A session can be archived and later restored by someone with lifecycle access.
+A session is the unit of work: one conversation with the agent about one target. It is a durable record that holds your prompts, the event timeline, artifacts, participants, and a reference to the current sandbox. It survives your browser closing and outlives any single sandbox. Ownership, visibility (Team, Workspace, or Private), collaborators, and workspace permissions determine access; reading does not automatically permit prompting. Prompting, the sandbox, and lifecycle actions belong to the session's owner (on a team-owned automation's run, the members of its team), who also needs the matching permissions and, for team-owned sessions, current owning-team membership. A session can be archived and later restored by its owner.
 
 Learn more: [Session page](/sessions/session-page), [Lifecycle and statuses](/sessions/lifecycle-and-statuses), [Multiplayer and sharing](/sessions/multiplayer-and-sharing).
 
@@ -58,7 +58,7 @@ Learn more: [Agent harnesses](/models/agent-harnesses).
 
 ## Model and provider account
 
-The model is the language model behind the harness, chosen per session from the set enabled under Settings › Models, with a reasoning effort where the model supports one. A provider account is a connected subscription (OpenAI, xAI, or Anthropic) that a session can use instead of an API key. When both exist, the composer lets you follow the deployment default, pick an account, or use the API key.
+The model is the language model behind the harness, chosen per session from the set enabled under Settings › Models, with a reasoning effort where the model supports one. A provider account is a connected subscription (OpenAI, xAI, or Anthropic) that a session can use instead of an API key. Accounts are personal: only the person who connected one can use it. When both exist, the composer lets you follow your own default, pick one of your accounts, or use the API key.
 
 Learn more: [Choosing a model](/models/choosing-a-model), [Provider accounts](/models/provider-accounts).
 

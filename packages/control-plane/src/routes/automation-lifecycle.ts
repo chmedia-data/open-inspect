@@ -30,6 +30,7 @@ import {
   admittedAutomation,
   hydrateAutomationResponse,
 } from "./automation-shared";
+import { automationPinnedRunOwnerLock } from "./automation-mcp";
 
 const logger = createLogger("router:automations");
 
@@ -71,6 +72,10 @@ async function handleResumeAutomation(
 
   const store = new AutomationStore(ctx.db);
   const { automation: existing } = admittedAutomation(ctx);
+
+  // Resuming restarts runs on a pinned owner's subscription, so it is the owner's alone.
+  const ownerLock = await automationPinnedRunOwnerLock(ctx, existing, "resume");
+  if (ownerLock) return ownerLock;
 
   // For schedule automations, compute the next run time.
   // For event-driven automations, resume with null next_run_at.
@@ -136,6 +141,14 @@ async function handleTriggerAutomation(
 
   const authorization = ctx.authorization;
   if (!authorization) return error("Authorization unavailable", 503);
+
+  // A manual firing executes as the caller, so a pinned automation runs by hand only for its owner.
+  const ownerLock = await automationPinnedRunOwnerLock(
+    ctx,
+    admittedAutomation(ctx).automation,
+    "trigger"
+  );
+  if (ownerLock) return ownerLock;
 
   const scmEnrichment = await resolveGitHubEnrichmentForRequest(
     new UserStore(ctx.db),

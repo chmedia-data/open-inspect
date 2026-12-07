@@ -11,6 +11,7 @@ import { auditPrivateSessionBreakGlass } from "../authorization/request-audit";
 import { AutomationStore, toAutomationRun } from "../db/automation-store";
 import { SessionCollaboratorStore } from "../db/session-collaborators";
 import { SessionIndexStore } from "../db/session-index";
+import { sessionAccessFields } from "../authorization/session-access-fields";
 import { Hono } from "hono";
 import { dispatch } from "../routing/admit";
 import type { ControlPlaneHonoEnv } from "../routing/hono-env";
@@ -62,7 +63,7 @@ async function readableRunSessionIds(
       viewer,
       {
         id: sessionId,
-        ownerUserId: session.userId ?? null,
+        ...sessionAccessFields(session),
         ownerTeamId: session.ownerTeamId,
         visibility: session.visibility,
         collaboratorIds: collaborators.get(sessionId) ?? [],

@@ -1,8 +1,8 @@
 "use client";
 
 import type {
-  ModelProviderAccount,
   ModelProviderAccountDefault,
+  ModelProviderAccountListItem,
   ProviderAuthSelection,
   SubscriptionProviderId,
 } from "@open-inspect/shared/types/provider-accounts";
@@ -13,6 +13,7 @@ import {
   type HarnessId,
 } from "@open-inspect/shared/harnesses";
 import { Label } from "@/components/ui/label";
+import { isSelectableProviderAccount } from "@/lib/provider-selection";
 import { SubscriptionProviderIcon } from "@/components/subscription-provider-icon";
 import {
   DropdownMenu,
@@ -37,11 +38,15 @@ import {
 const POLICY = "policy";
 const API_KEY = "api_key";
 const ACCOUNT_PREFIX = "account:";
-const DEFAULT_POLICY_LABEL = "Use default";
-const DEFAULT_UNATTENDED = false;
+const DEFAULT_POLICY_LABEL = "Your default";
+const DEFAULT_UNPINNED_USES_API_KEY = false;
 const DEFAULT_VARIANT = "select";
 const DEFAULT_DISABLED = false;
 
+/**
+ * Chooses how one provider authenticates. Only the caller's own active accounts are offered:
+ * accounts are personal, so an administrator's view of someone else's account is never a choice.
+ */
 export function ProviderAuthControls({
   provider,
   accounts,
@@ -49,18 +54,23 @@ export function ProviderAuthControls({
   value,
   onChange,
   policyLabel = DEFAULT_POLICY_LABEL,
-  unattended = DEFAULT_UNATTENDED,
+  unpinnedUsesApiKey = DEFAULT_UNPINNED_USES_API_KEY,
   variant = DEFAULT_VARIANT,
   disabled = DEFAULT_DISABLED,
   harness,
 }: {
   provider: SubscriptionProviderId;
-  accounts: ModelProviderAccount[];
+  accounts: ModelProviderAccountListItem[];
+  /** The caller's own default for the provider; ignored when unpinned means the API key. */
   defaultValue?: ModelProviderAccountDefault;
   value?: ProviderAuthSelection;
   onChange: (value: ProviderAuthSelection | undefined) => void;
   policyLabel?: string;
-  unattended?: boolean;
+  /**
+   * Leaving the provider unpinned runs it on the API key (automations), so no default applies
+   * and the separate API-key choice is offered only to keep an existing API-key pin visible.
+   */
+  unpinnedUsesApiKey?: boolean;
   variant?: "select" | "menu";
   disabled?: boolean;
   /** Harness the selection is for; a harness that cannot select an account for this provider offers none. */
@@ -69,10 +79,7 @@ export function ProviderAuthControls({
   const accountsSelectable =
     harness === undefined || harnessSupportsProviderAuth(harness, provider, "provider_account");
   const available = accountsSelectable
-    ? accounts.filter(
-        (account) =>
-          account.provider === provider && account.status === "active" && !account.archivedAt
-      )
+    ? accounts.filter((account) => isSelectableProviderAccount(account, provider))
     : [];
   const selected = value
     ? value.mode === "api_key"
@@ -82,12 +89,14 @@ export function ProviderAuthControls({
   const defaultAccount = available.find(
     (account) => account.id === defaultValue?.providerAccountId
   );
-  const effectiveDefaultLabel =
-    !accountsSelectable || (unattended && defaultValue?.unattendedMode === "api_key")
+  const effectiveDefaultLabel = unpinnedUsesApiKey
+    ? undefined
+    : !accountsSelectable
       ? "No account"
       : defaultValue
         ? (defaultAccount?.displayName ?? "Unavailable account")
         : undefined;
+  const offerApiKey = !unpinnedUsesApiKey || value?.mode === "api_key";
   const explicitAccount =
     value?.mode === "provider_account"
       ? available.find((account) => account.id === value.accountId)
@@ -96,7 +105,7 @@ export function ProviderAuthControls({
     ? value.mode === "api_key"
       ? "No account"
       : (explicitAccount?.displayName ?? "Unavailable account")
-    : (effectiveDefaultLabel ?? "Use default");
+    : (effectiveDefaultLabel ?? policyLabel);
   const policyDescription = effectiveDefaultLabel
     ? `${policyLabel}: ${effectiveDefaultLabel}`
     : policyLabel;
@@ -150,9 +159,11 @@ export function ProviderAuthControls({
                     <span className="truncate">{account.displayName}</span>
                   </DropdownMenuRadioItem>
                 ))}
-                <DropdownMenuRadioItem value={API_KEY} disabled={disabled}>
-                  No account
-                </DropdownMenuRadioItem>
+                {offerApiKey && (
+                  <DropdownMenuRadioItem value={API_KEY} disabled={disabled}>
+                    No account
+                  </DropdownMenuRadioItem>
+                )}
               </DropdownMenuRadioGroup>
             </DropdownMenuSubContent>
           </DropdownMenuSub>
@@ -187,12 +198,12 @@ export function ProviderAuthControls({
               {account.externalAccountId ? ` (${account.externalAccountId})` : ""}
             </SelectItem>
           ))}
-          <SelectItem value={API_KEY}>No account</SelectItem>
+          {offerApiKey && <SelectItem value={API_KEY}>No account</SelectItem>}
         </SelectContent>
       </Select>
       <p className="text-xs text-muted-foreground">
         {accountsSelectable
-          ? "Provider-account mode overrides this provider's API key for the session."
+          ? "Only your own connected accounts are offered. An account overrides this provider's API key."
           : `${getHarnessLabel(harness!)} runs ${providerName} on its API key; connected accounts are not offered.`}
       </p>
     </div>

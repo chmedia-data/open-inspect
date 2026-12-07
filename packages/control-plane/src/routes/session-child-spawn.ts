@@ -45,6 +45,8 @@ import {
 import { type SessionRouteContext, dispatchSession } from "./session-route";
 import { DEFAULT_BASE_BRANCH } from "../repos/default-branch";
 import { inheritedPin } from "../session/pinned";
+import { reconcileInheritedProviderAuth } from "../session/provider-account-resolution";
+import { ProviderAccountSelectionPolicyError } from "../model-provider-accounts/selection-policy";
 import { authorizeEnvironmentTarget, authorizeSessionTarget } from "./session-target-authorization";
 
 const logger = createLogger("router:session-child-spawn");
@@ -249,9 +251,9 @@ export async function handleSpawnChild(
   }
   const { model, reasoningEffort } = selection;
 
-  let providerAuth;
+  let parentProviderAuth;
   try {
-    providerAuth = await sessionStore.getCompleteProviderAuth(parentId);
+    parentProviderAuth = await sessionStore.getCompleteProviderAuth(parentId);
   } catch (cause) {
     logger.error("Failed to load parent provider auth", {
       event: "session.spawn_child_provider_auth_failed",
@@ -261,6 +263,23 @@ export async function handleSpawnChild(
       request_id: ctx.request_id,
     });
     return error("Parent provider auth unavailable", 503);
+  }
+  // The child keeps a parent's account binding only if the child's own creator owns that
+  // account; otherwise that provider resolves afresh for the creator. A child of an automation
+  // run never picks up a default, as the run itself did not.
+  let providerAuth;
+  try {
+    providerAuth = await reconcileInheritedProviderAuth(ctx.db, parentProviderAuth, {
+      userId: childOwnerUserId,
+      unattended: true,
+      harness,
+      useDefaults: (parentSession?.automationId ?? null) === null,
+    });
+  } catch (cause) {
+    if (cause instanceof ProviderAccountSelectionPolicyError) {
+      return error(cause.message, cause.status);
+    }
+    throw cause;
   }
   // The child inherits the parent's auth modes but may run a different model,
   // so the auth half of the harness rule is checked against the child's model.
@@ -341,10 +360,9 @@ export async function handleSpawnChild(
       promptAuthorUserId: promptAccountUserId,
       estimatedTokens: inheritedEstimatedTokens,
     },
-    providerAuth: providerAuth.map((auth) => ({
-      ...auth,
-      inheritedFromSessionId: parentId,
-    })),
+    providerAuth: providerAuth.map((auth, index) =>
+      auth === parentProviderAuth[index] ? { ...auth, inheritedFromSessionId: parentId } : auth
+    ),
   };
 
   const admissionLease = await sessionStore.acquireChildAdmissionLease(

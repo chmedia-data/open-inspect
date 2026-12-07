@@ -57,16 +57,6 @@ export class ProviderAccountServiceError extends Error {
   }
 }
 
-function mapDefaultAccountConstraint(cause: unknown, message: string): never {
-  if (
-    !(cause instanceof Error) ||
-    !/provider default account must remain active/i.test(cause.message)
-  ) {
-    throw cause;
-  }
-  throw new ProviderAccountServiceError(message, 409, { cause });
-}
-
 export class ModelProviderAccountService {
   private readonly exchange: ClaimedProviderCredentialExchange;
 
@@ -113,6 +103,7 @@ export class ModelProviderAccountService {
       }
     }
     if (existing) {
+      this.assertConvergesOnOwnAccount(existing, actorId);
       return {
         account: await this.persistConnectedCredential(existing, connected, adapter, actorId, now),
         reconnectedExisting: true,
@@ -125,6 +116,7 @@ export class ModelProviderAccountService {
         provider: input.provider,
         displayName: input.displayName,
         externalAccountId,
+        ownerUserId: actorId,
         actorId,
         now,
         credential: {
@@ -148,6 +140,7 @@ export class ModelProviderAccountService {
         }
       }
       if (winner) {
+        this.assertConvergesOnOwnAccount(winner, actorId);
         return {
           account: await this.persistConnectedCredential(winner, connected, adapter, actorId, now),
           reconnectedExisting: true,
@@ -182,23 +175,18 @@ export class ModelProviderAccountService {
     if (status === "active" && account.status !== "disabled") {
       throw new ProviderAccountServiceError("Provider account requires reconnection", 409);
     }
-    try {
-      if (!(await this.accounts.setStatus(id, status, actorId, this.dependencies.now()))) {
-        throw new ProviderAccountServiceError("Provider account not found", 404);
-      }
-    } catch (cause) {
-      if (cause instanceof ProviderAccountServiceError) throw cause;
-      mapDefaultAccountConstraint(cause, "A default account must remain active");
+    if (status === "active" && account.ownerUserId === null) {
+      // An account that predates ownership has no holder anyone may run on; archive it.
+      throw new ProviderAccountServiceError("Provider account has no owner", 409);
+    }
+    if (!(await this.accounts.setStatus(id, status, actorId, this.dependencies.now()))) {
+      throw new ProviderAccountServiceError("Provider account not found", 404);
     }
     return this.get(id);
   }
 
   async archive(id: string, actorId: string): Promise<void> {
-    try {
-      await this.accounts.archive(id, actorId, this.dependencies.now());
-    } catch (cause) {
-      mapDefaultAccountConstraint(cause, "A default account cannot be archived");
-    }
+    await this.accounts.archive(id, actorId, this.dependencies.now());
   }
 
   async verify(id: string, actorId: string): Promise<ModelProviderAccount> {
@@ -367,6 +355,19 @@ export class ModelProviderAccountService {
       "Provider credential verification lost its durable claim",
       409
     );
+  }
+
+  /**
+   * Connecting an identity that already has an account converges on it only for its owner. A
+   * subscription seat is personal, so another member's account is never rewritten.
+   */
+  private assertConvergesOnOwnAccount(account: ModelProviderAccount, actorId: string): void {
+    if (account.ownerUserId !== actorId) {
+      throw new ProviderAccountServiceError(
+        "This provider account is already connected by another member",
+        409
+      );
+    }
   }
 
   private consumedCredentialError(cause?: unknown): ProviderAccountServiceError {

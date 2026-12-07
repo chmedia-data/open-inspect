@@ -2,6 +2,7 @@ import { createExecutionContext, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { handleControlPlaneHttp } from "../../src/cloudflare/http-host";
 import { createCloudflareEnv } from "../../src/cloudflare/platform";
+import { TeamMembershipStore } from "../../src/db/team-memberships";
 import { cleanD1Tables } from "./cleanup";
 import {
   acceptSandboxCreates,
@@ -10,6 +11,7 @@ import {
   initSession,
   openSandboxWs,
   queryDO,
+  seedActiveUser,
   seedSandboxAuth,
   serviceRequestHeaders,
   closeWebSocket,
@@ -104,14 +106,40 @@ describe("POST /sessions/:id/prompt", () => {
   );
 });
 
+/**
+ * A session that is a run of a team-owned automation, the only kind anyone but its owner may
+ * prompt: every one of `memberIds` is a current member of the owning team.
+ */
+async function initTeamAutomationRun(memberIds: string[]) {
+  const session = await initSession();
+  await env.DB.prepare(
+    "INSERT INTO teams (id, slug, name, created_at, updated_at) VALUES ('team_prompts', 'prompts', 'Prompts', 1, 1)"
+  ).run();
+  const memberships = new TeamMembershipStore(env.DB);
+  for (const memberId of memberIds) {
+    await seedActiveUser(memberId);
+    await memberships.add("team_prompts", memberId);
+  }
+  await env.DB.prepare(
+    `UPDATE sessions SET owner_team_id = 'team_prompts', visibility = 'team',
+       automation_id = 'automation_prompts' WHERE id = ?`
+  )
+    .bind(session.sessionName)
+    .run();
+  return session;
+}
+
 describe("POST /internal/prompt", () => {
+  beforeEach(cleanD1Tables);
+
   it.each([
     ["duplicate", "Fix the bug", 200],
     ["conflicting", "Fix a different bug", 409],
   ])(
     "keeps a newer participant identity when a %s retry repeats an older one",
     async (_retry, retryContent, retryStatus) => {
-      const { stub } = await initSession();
+      // Both accounts the GitHub author has mapped to may prompt a team automation's run.
+      const { stub } = await initTeamAutomationRun(["old-user", "current-user"]);
       const original = {
         content: "Fix the bug",
         authorId: "github:1001",
@@ -161,7 +189,8 @@ describe("POST /internal/prompt", () => {
   );
 
   it("refuses a used request id from a new author without adding its participant", async () => {
-    const { stub } = await initSession();
+    // Two teammates who may each prompt a team automation's run.
+    const { stub } = await initTeamAutomationRun(["first-user", "other-user"]);
     const enqueue = (authorId: string, canonicalUserId: string) =>
       stub.fetch("http://internal/internal/prompt", {
         method: "POST",

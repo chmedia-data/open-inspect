@@ -14,6 +14,7 @@ import type { Env } from "../types";
 import { z } from "zod";
 import { createLogger } from "../logger";
 import { AUTOMATION_MANAGE_POLICY, admittedAutomation } from "./automation-shared";
+import { automationOwnerLock } from "./automation-mcp";
 
 const logger = createLogger("router:automations");
 
@@ -31,6 +32,10 @@ async function handleRegenerateKey(
 
   const store = new AutomationStore(ctx.db);
   const { automation } = admittedAutomation(ctx);
+  // A new key or secret decides who can fire the automation, and every firing runs as its owner:
+  // on a pinned automation, on the owner's own seat. Only the owner may mint one there.
+  const ownerLock = await automationOwnerLock(ctx, env, automation);
+  if (ownerLock) return ownerLock;
 
   const workerUrl = env.WORKER_URL || "";
 

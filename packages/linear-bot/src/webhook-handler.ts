@@ -7,6 +7,7 @@ import { abortable } from "@open-inspect/shared/abortable";
 import type { LinearCallbackContext } from "@open-inspect/shared/types/session-api";
 import { ACTOR_EMAIL_REQUIRED_CODE } from "@open-inspect/shared/types/actors";
 import { MAX_WEB_PROMPT_CHARS } from "@open-inspect/shared/types/prompts";
+import { sessionOwnerOnlyRefusal } from "@open-inspect/shared/types/session-access";
 import { checkHarnessCompatibility, getHarnessLabel } from "@open-inspect/shared/harnesses";
 import { z } from "zod";
 import type { Env, AgentSessionWebhook, AgentSessionWebhookIssue } from "./types";
@@ -443,7 +444,9 @@ async function handleFollowUp(
   } else {
     await emitAgentActivity(client, agentSessionId, {
       type: "error",
-      body: "Failed to send follow-up to the existing session.",
+      body:
+        sessionOwnerOnlyRefusal(promptRes.status, await promptRes.json().catch(() => null)) ??
+        "Failed to send follow-up to the existing session.",
     });
   }
 

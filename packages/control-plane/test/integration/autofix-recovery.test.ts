@@ -8,6 +8,7 @@ import type { SessionDO } from "../../src/cloudflare/durable-object";
 import { createDurableObjectSessionPlatform } from "../../src/cloudflare/session-platform";
 import { GlobalSecretsStore } from "../../src/db/global-secrets";
 import { SessionStatusProjectionStore } from "../../src/db/session-status-projection-store";
+import { UserStore } from "../../src/db/user-store";
 import type { SessionWebSocket } from "../../src/platform-ports";
 import { ModalSandboxProvider } from "../../src/sandbox/providers/modal-provider";
 import { SANDBOX_RUNTIME_VERSION } from "../../src/sandbox/runtime-manifest";
@@ -21,13 +22,24 @@ import {
 } from "../../src/session/sandbox-shutdown-repository";
 import type { SandboxCommand } from "../../src/session/types";
 import { cleanD1Tables } from "./cleanup";
-import { initNamedSession, seedSandboxAuth } from "./helpers";
+import { initNamedSession, seedActiveUser, seedSandboxAuth } from "./helpers";
 import { runInSessionDO, type SessionDOInternals } from "./session-do-access";
+
+/** The owner `initNamedSession` gives every recovery session. */
+const SESSION_OWNER = "user-1";
+const REVIEWER_GITHUB_ID = "7";
 
 beforeEach(async () => {
   await cleanD1Tables();
   await new GlobalSecretsStore(env.DB, env.REPO_SECRETS_ENCRYPTION_KEY!).setSecrets({
     ANTHROPIC_API_KEY: "test-anthropic-key",
+  });
+  // Autofix admits only feedback from the session owner, so reviewer 7 is the owner's GitHub account.
+  await seedActiveUser(SESSION_OWNER);
+  await new UserStore(env.DB).createIdentity({
+    userId: SESSION_OWNER,
+    provider: "github",
+    providerUserId: REVIEWER_GITHUB_ID,
   });
 });
 afterEach(async () => {
@@ -44,7 +56,7 @@ function feedback(
     feedbackKey: `github:review:${reviewId}`,
     pullRequest: { repositoryId: "12345", number: 1, artifactId: "pull-request" },
     prompt: `Address review ${reviewId}`,
-    author: { id: "7", login: "reviewer" },
+    author: { id: REVIEWER_GITHUB_ID, login: "reviewer" },
     origin: {
       kind: "review",
       authorType: "human",

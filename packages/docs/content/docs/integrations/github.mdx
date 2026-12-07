@@ -173,6 +173,13 @@ A review or PR comment is queued only when all of the following hold:
 - A human PR comment that `@mentions` the bot is not an Autofix input; it goes through the fresh-session mention flow instead.
 - A review is in the Commented or Changes requested state and has content, or it is an approval that starts at least one new inline comment thread. Approvals with only a summary or only thread replies are skipped, as is empty feedback.
 
+Eligible feedback then steers the session as its owner, so the session admits only feedback the owner could have sent:
+
+- A human's review or comment is admitted only when their linked GitHub account is the session owner's, or on a team-owned automation's run, a current member of the owning team's. Anyone else's is skipped, and the app replies on the pull request that only the person who started the session can steer it.
+- The Open Inspect App's own reviews are admitted, and run as the session owner's turn.
+- A third-party bot's review is skipped without a reply, even when the bot is listed in **Exact third-party review bots**.
+- Top-level PR comments are always a human's: a bot's comment is never eligible.
+
 ### Settings
 
 | Setting                       | Meaning                                                                                      | Default |
@@ -184,9 +191,10 @@ A review or PR comment is queued only when all of the following hold:
 | Exact third-party review bots | Comma-separated exact bot usernames, for example `coderabbitai[bot]`. Other bots are skipped | Empty   |
 | Attempts per PR per 24 hours  | A positive number, or **No Autofix attempt limit**                                           | 30      |
 
-<Callout type="warn" title="Third-party bots can start autonomous work">
-  Bot-authored feedback is untrusted input. Allow only exact bot identities you trust for the
-  repository.
+<Callout type="warn" title="Third-party bot reviews do not steer sessions">
+  A listed third-party bot's review passes eligibility, but the session then skips it, since Autofix
+  steers as the session owner. Bot-authored feedback is untrusted input, so list only exact bot
+  identities you trust for the repository.
 </Callout>
 
 ### How a resumed turn looks

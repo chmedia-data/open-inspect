@@ -758,11 +758,13 @@ target's** secrets; later layers win collisions:
 - Injected into sandboxes at startup
 - Never exposed to clients (only key names are visible)
 
-OpenAI and xAI subscription credentials are installation-wide provider accounts. Account rows store
-display, status, and optional external identity separately from credentials encrypted with
-`PROVIDER_ACCOUNTS_ENCRYPTION_KEY`. Each provider has an optional default account and an unattended
-mode that chooses the default account or API-key mode for Slack, GitHub, Linear, and unpinned
-automation runs.
+OpenAI, xAI, and Anthropic subscription credentials are personal provider accounts. Each account has
+one owner, the member who connected it, and only that member can run sessions on it, because a
+subscription seat belongs to its named holder. Account rows store owner, display, status, and
+optional external identity separately from credentials encrypted with
+`PROVIDER_ACCOUNTS_ENCRYPTION_KEY`. Each member has an optional default account per provider (always
+one of their own) and an unattended mode that chooses that default or API-key mode for the Slack,
+GitHub, and Linear sessions they trigger. Automations never use defaults.
 
 The web groups OpenAI and xAI accounts from shared static provider IDs and display metadata; there
 is no provider-catalog endpoint. The control-plane adapter registry remains authoritative when an
@@ -772,9 +774,12 @@ Session creation resolves every subscription provider once and persists an immut
 account, API-key, or legacy scoped-OAuth auth row in D1, the sole authority for session provider
 auth. The session Durable Object remains authoritative for lifecycle and sandbox-token
 authentication but does not replicate provider-account bindings. An interactive session can follow
-provider policy, select an active account, or choose API-key mode. Automations can pin the same
-choices or resolve current defaults each run. Child sessions copy their parent's D1 auth rows, and
-later default changes do not move existing sessions between accounts.
+its creator's default, select one of the creator's own active accounts, or choose API-key mode.
+Automations run unpinned providers on the API key; a user-owned automation may pin its owner's own
+account, re-checked on every launch, and team-owned automations run on API keys only. Child sessions
+copy their parent's D1 auth rows only where the child's creator owns the bound account, and resolve
+the rest afresh for that creator. Later default changes do not move existing sessions between
+accounts.
 
 In account mode, the sandbox receives only a managed marker. Provider API keys and legacy OAuth
 fields for that provider are suppressed. The runtime plugin calls the sandbox-authenticated
@@ -784,7 +789,7 @@ account credential, and returns short-lived access with `Cache-Control: no-store
 also reads the complete D1 auth snapshot and fails closed if it is unavailable or incomplete.
 
 Legacy scoped OAuth and provider accounts can coexist. Existing sessions remain pinned to legacy
-scoped OAuth. New sessions use an explicit choice, then a provider-account default, and otherwise
+scoped OAuth. New sessions use an explicit choice, then the creator's own default, and otherwise
 retain legacy scoped OAuth or API-key behavior. Setting a default affects only future sessions;
 operators may remove legacy keys after legacy-bound sessions are no longer needed. See
 [Using OpenAI Models](./OPENAI_MODELS.md) and

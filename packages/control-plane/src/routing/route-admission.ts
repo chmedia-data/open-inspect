@@ -498,7 +498,11 @@ async function enforceSessionRequirement(
     if (result.kind === "action_denied") {
       return authorizationDenial(
         json(
-          { error: "Forbidden", code: "session_action_denied", reason_code: result.reason },
+          {
+            error: result.message ?? "Forbidden",
+            code: "session_action_denied",
+            reason_code: result.reason,
+          },
           403
         ),
         evidence,

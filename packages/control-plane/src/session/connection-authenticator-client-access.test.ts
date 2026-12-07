@@ -29,6 +29,8 @@ describe("client session access", () => {
     ownerTeamId: "team-b",
     visibility: "team",
     collaboratorIds: [],
+    automationId: null,
+    providerAccountBound: false,
   };
   const member: UserViewer = {
     kind: "user",
@@ -45,7 +47,12 @@ describe("client session access", () => {
     permissions: permissionsForBuiltInRole("owner"),
   };
 
-  function accessHarness(mode: "off" | "shadow" | "on", viewer: UserViewer, row: SessionAccessRow) {
+  function accessHarness(
+    mode: "off" | "shadow" | "on",
+    viewer: UserViewer,
+    row: SessionAccessRow,
+    overrides: Partial<SessionConnectionAuthenticatorDeps> = {}
+  ) {
     const authorization = {
       userId: viewer.userId,
       role: { key: viewer.roleKey },
@@ -126,6 +133,7 @@ describe("client session access", () => {
       auditPrivateBreakGlass,
       auditShadowDenied,
       log,
+      ...overrides,
     } as unknown as SessionConnectionAuthenticatorDeps;
     return {
       authenticator: new SessionConnectionAuthenticator(deps),
@@ -452,6 +460,79 @@ describe("client session access", () => {
     expect(auditShadowDenied).toHaveBeenCalledTimes(3);
   });
 
+  describe("interaction is the session owner's", () => {
+    const teamMember: UserViewer = {
+      ...member,
+      memberships: new Map([["team-b", "member"]]),
+    };
+    const sandboxFields = [
+      "codeServerUrl",
+      "sandboxDashboardUrl",
+      "vncUrl",
+      "ttydUrl",
+      "tunnelUrls",
+    ] as const;
+    const subscribedSession = (send: ReturnType<typeof accessHarness>["send"]) =>
+      send.mock.calls.find(([, message]) => message.type === "subscribed")?.[1].session;
+
+    it("lets a non-owner read but not interact, and says why", async () => {
+      const reason = "Only Ada can steer this session. Start your own.";
+      const describeOwnerOnlyRefusal = vi.fn(async () => reason);
+      const { authenticator, send, close } = accessHarness("on", teamMember, teamRow, {
+        describeOwnerOnlyRefusal,
+      });
+
+      await authenticator.handleSubscribe({} as WebSocket, { token: "token", clientId: "c" });
+
+      expect(close).not.toHaveBeenCalled();
+      expect(describeOwnerOnlyRefusal).toHaveBeenCalledWith(teamRow);
+      const session = subscribedSession(send);
+      expect(session).toHaveProperty("capabilities.canRead", true);
+      for (const capability of ["canCollaborate", "canManageLifecycle", "canSandbox"]) {
+        expect(session).toHaveProperty(`capabilities.${capability}`, false);
+      }
+      expect(session).toHaveProperty("interactionRestriction", reason);
+      for (const field of sandboxFields) expect(session).not.toHaveProperty(field);
+      for (const action of ["collaborate", "lifecycle", "sandbox"] as const) {
+        expect(
+          await authenticator.authorizeClientCommand({} as WebSocket, teamMember.userId, action)
+        ).toEqual({ kind: "denied", reason: "not_session_owner", message: reason });
+      }
+    });
+
+    it("keeps the sandbox and interaction for the owner", async () => {
+      const owner: UserViewer = { ...teamMember, userId: teamRow.ownerUserId! };
+      const describeOwnerOnlyRefusal = vi.fn(async () => "unused");
+      const { authenticator, send } = accessHarness("on", owner, teamRow, {
+        describeOwnerOnlyRefusal,
+      });
+
+      await authenticator.handleSubscribe({} as WebSocket, { token: "token", clientId: "c" });
+
+      const session = subscribedSession(send);
+      expect(session).toHaveProperty("capabilities.canSandbox", true);
+      expect(session).toHaveProperty("capabilities.canCollaborate", true);
+      expect(session).toHaveProperty("interactionRestriction", null);
+      expect(session).toHaveProperty("codeServerUrl", "https://code.example.test");
+      expect(describeOwnerOnlyRefusal).not.toHaveBeenCalled();
+    });
+
+    it("falls back to the unnamed reason when the owner lookup fails", async () => {
+      const { authenticator, send } = accessHarness("on", teamMember, teamRow, {
+        describeOwnerOnlyRefusal: vi.fn(async () => {
+          throw new Error("D1 unavailable");
+        }),
+      });
+
+      await authenticator.handleSubscribe({} as WebSocket, { token: "token", clientId: "c" });
+
+      expect(subscribedSession(send)).toHaveProperty(
+        "interactionRestriction",
+        "Only the person who started this session can steer it. Start your own."
+      );
+    });
+  });
+
   it("retains a read-only socket when only collaboration is denied", async () => {
     const viewer: UserViewer = {
       ...member,
@@ -491,8 +572,10 @@ describe("client session access", () => {
         memberships: new Map([["team-b", "member"]]),
         permissions,
       };
+      // A team-owned automation's run, which its team's members may steer.
       const { authenticator, send, close } = accessHarness(mode, viewer, {
         ...teamRow,
+        automationId: "automation-1",
         visibility,
         collaboratorIds: visibility === "private" ? [viewer.userId] : [],
       });
@@ -647,7 +730,7 @@ describe("client session access", () => {
 
   it("closes on lost read access but not on a collaboration-only denial", async () => {
     const memberships = new Map([["team-b", "member"]] as const);
-    const row = { ...teamRow };
+    const row = { ...teamRow, automationId: "automation-1" };
     const viewer: UserViewer = { ...member, memberships };
     const { authenticator, close, removeClient, resolveSessionViewer } = accessHarness(
       "on",
@@ -702,7 +785,7 @@ describe("client session access", () => {
   });
 
   it.each(["off", "shadow", "on"] as const)(
-    "redacts workspace-owned Owner break-glass URLs in %s, permits lifecycle but not collaboration",
+    "redacts workspace-owned Owner break-glass URLs in %s, permits delete but no interaction",
     async (mode) => {
       const { authenticator, send, close, auditPrivateBreakGlass } = accessHarness(mode, owner, {
         ...teamRow,
@@ -722,7 +805,7 @@ describe("client session access", () => {
       expect(subscribed).toHaveProperty("session.capabilities", {
         canRead: true,
         canCollaborate: false,
-        canManageLifecycle: true,
+        canManageLifecycle: false,
         canDelete: true,
         canSandbox: false,
         canManageCollaborators: true,
@@ -734,9 +817,16 @@ describe("client session access", () => {
       );
       expect(
         await authenticator.authorizeClientCommand({} as WebSocket, owner.userId, "collaborate")
-      ).toEqual({ kind: "denied", reason: "not_collaborator" });
+      ).toMatchObject({ kind: "denied", reason: "not_session_owner" });
       expect(
         await authenticator.authorizeClientCommand({} as WebSocket, owner.userId, "lifecycle")
+      ).toEqual({
+        kind: "denied",
+        reason: "not_session_owner",
+        message: "Only the person who started this session can steer it. Start your own.",
+      });
+      expect(
+        await authenticator.authorizeClientCommand({} as WebSocket, owner.userId, "delete")
       ).toEqual({ kind: "allowed" });
       expect(auditPrivateBreakGlass).toHaveBeenCalledOnce();
     }

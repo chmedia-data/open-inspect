@@ -161,6 +161,10 @@ function SessionContent({
     loadingEnabledModels,
     modelAvailability,
   } = useModelSelection(sessionState, sessionHarness);
+  // Only the owner may steer: anyone else who can read sees interaction disabled with this reason.
+  const interactionRestriction = capabilities.collaborate
+    ? null
+    : (sessionState?.interactionRestriction ?? null);
   const {
     prompt,
     sessionAttachments,
@@ -371,7 +375,7 @@ function SessionContent({
         onRemove={handleRemoveQueuedPrompt}
         capabilities={capabilities}
       />
-      {!capabilities.collaborate && capabilities.read && (
+      {!capabilities.collaborate && !interactionRestriction && capabilities.read && (
         <div className="hidden border-t border-border-muted p-4 md:block">
           <ActionBar
             sessionId={sessionId}
@@ -384,7 +388,8 @@ function SessionContent({
           />
         </div>
       )}
-      {capabilities.collaborate && (
+      {/* Someone who may read but not steer the session sees the composer disabled, with why. */}
+      {(capabilities.collaborate || interactionRestriction) && (
         <SessionPromptComposer
           session={{
             id: sessionId,
@@ -414,6 +419,7 @@ function SessionContent({
                 : modelAvailability.status === "unavailable"
                   ? modelAvailability.message
                   : undefined),
+            restriction: interactionRestriction,
             submitError,
             inputRef,
             onSubmit: handleSubmit,
@@ -468,6 +474,7 @@ function SessionContent({
           onArchive: handleArchive,
           onUnarchive: handleUnarchive,
           capabilities,
+          interactionRestriction,
         }}
         optimisticTitle={optimisticTitle}
         renameSession={renameSession}

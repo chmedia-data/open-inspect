@@ -151,6 +151,9 @@ export const githubAutofixSessionResponseSchema = z.discriminatedUnion("kind", [
       "budget_exhausted",
       "queue_full",
       "attempt_limit",
+      // The feedback's author is not the session's owner (or, on a team-owned automation's run,
+      // a member of its team): only they may steer the session.
+      "not_session_owner",
     ]),
   }),
   z.object({

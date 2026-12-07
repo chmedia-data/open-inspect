@@ -146,8 +146,9 @@ export const USER_MERGE_COUNT_KEYS = [
   "providerAccountAuthorizationAttemptsRepointed",
   "providerAccountsCreatedRepointed",
   "providerAccountsUpdatedRepointed",
-  "providerAccountDefaultsCreatedRepointed",
-  "providerAccountDefaultsUpdatedRepointed",
+  "providerAccountsOwnedRepointed",
+  "providerAccountUserDefaultsDeduped",
+  "providerAccountUserDefaultsRepointed",
   "skillsCreatedRepointed",
   "skillsUpdatedRepointed",
   "skillRevisionsCreatedRepointed",
@@ -347,16 +348,18 @@ const FINAL_REPOINT_OPERATIONS = [
   ),
   regularRepoint("providerAccountsCreatedRepointed", "model_provider_accounts", "created_by"),
   regularRepoint("providerAccountsUpdatedRepointed", "model_provider_accounts", "updated_by"),
-  regularRepoint(
-    "providerAccountDefaultsCreatedRepointed",
-    "model_provider_account_defaults",
-    "created_by"
-  ),
-  regularRepoint(
-    "providerAccountDefaultsUpdatedRepointed",
-    "model_provider_account_defaults",
-    "updated_by"
-  ),
+  regularRepoint("providerAccountsOwnedRepointed", "model_provider_accounts", "owner_user_id"),
+  ...dedupeThenRepoint({
+    dedupeKey: "providerAccountUserDefaultsDeduped",
+    repointKey: "providerAccountUserDefaultsRepointed",
+    table: "user_model_provider_defaults",
+    collision: `EXISTS (
+      SELECT 1 FROM user_model_provider_defaults AS survivor_default
+      WHERE survivor_default.user_id = ?
+        AND survivor_default.provider = user_model_provider_defaults.provider
+    )`,
+  }),
+
   regularRepoint("skillsCreatedRepointed", "skills", "created_by"),
   regularRepoint("skillsUpdatedRepointed", "skills", "updated_by"),
   regularRepoint("skillRevisionsCreatedRepointed", "skill_revisions", "created_by"),

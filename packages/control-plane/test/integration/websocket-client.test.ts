@@ -697,21 +697,42 @@ describe("Client WebSocket (via SELF.fetch)", () => {
     reconnect.ws.close();
   });
 
-  it("broadcasts prompt queue updates to every subscribed client", async () => {
+  it("broadcasts the owner's prompt queue updates to every subscribed client and refuses a reader's prompt", async () => {
     const name = `ws-client-queue-updates-${Date.now()}`;
-    await initNamedSession(name);
-    const first = await openClientWs(name, { subscribe: true, userId: "first-user" });
-    const second = await openClientWs(name, { subscribe: true, userId: "second-user" });
-    const firstMessages = collectMessages(first.ws, {
+    const { stub } = await initNamedSession(name);
+    const reader = await openClientWs(name, { subscribe: true, userId: "reader-user" });
+    // The session's owner is the default "user-1"; only the owner may prompt.
+    const owner = await openClientWs(name, { subscribe: true, userId: "user-1" });
+
+    const readerRefusal = collectMessages(reader.ws, {
+      until: (message) => message.type === "error",
+      timeoutMs: 2000,
+    });
+    reader.ws.send(
+      JSON.stringify({
+        type: "prompt",
+        clientRequestId: crypto.randomUUID(),
+        content: "Not mine to send",
+      })
+    );
+    expect((await readerRefusal).find((message) => message.type === "error")).toMatchObject({
+      code: "not_session_owner",
+      message: expect.stringMatching(/can steer (this session|it)\. Start your own\.$/),
+    });
+    expect(
+      (await queryDO<{ count: number }>(stub, "SELECT COUNT(*) AS count FROM messages"))[0].count
+    ).toBe(0);
+
+    const readerMessages = collectMessages(reader.ws, {
       until: (message) => message.type === "prompt_queue_updated",
       timeoutMs: 2000,
     });
-    const secondMessages = collectMessages(second.ws, {
+    const ownerMessages = collectMessages(owner.ws, {
       until: (message) => message.type === "prompt_queue_updated",
       timeoutMs: 2000,
     });
 
-    second.ws.send(
+    owner.ws.send(
       JSON.stringify({
         type: "prompt",
         clientRequestId: crypto.randomUUID(),
@@ -719,10 +740,10 @@ describe("Client WebSocket (via SELF.fetch)", () => {
       })
     );
 
-    expect((await firstMessages).map((message) => message.type)).toContain("prompt_queue_updated");
-    expect((await secondMessages).map((message) => message.type)).toContain("prompt_queue_updated");
-    first.ws.close();
-    second.ws.close();
+    expect((await readerMessages).map((message) => message.type)).toContain("prompt_queue_updated");
+    expect((await ownerMessages).map((message) => message.type)).toContain("prompt_queue_updated");
+    reader.ws.close();
+    owner.ws.close();
   });
 
   it("rejects an idempotency conflict without creating duplicate work", async () => {
@@ -793,7 +814,7 @@ describe("Client WebSocket (via SELF.fetch)", () => {
     ws.close();
   });
 
-  it("cancels a pending prompt, releases attachments, broadcasts, and frees its slot", async () => {
+  it("lets the owner cancel a pending prompt, releasing attachments, broadcasting, and freeing its slot", async () => {
     const name = `ws-client-cancel-prompt-${Date.now()}`;
     const { stub } = await initNamedSession(name);
     const [{ id: participantId }] = await queryDO<{ id: string }>(
@@ -825,7 +846,28 @@ describe("Client WebSocket (via SELF.fetch)", () => {
     );
 
     const watcher = await openClientWs(name, { subscribe: true, userId: "watcher" });
-    const requester = await openClientWs(name, { subscribe: true, userId: "requester" });
+    // Cancelling a queued prompt is the owner's to do; the session's owner is the default "user-1".
+    const requester = await openClientWs(name, { subscribe: true, userId: "user-1" });
+
+    const watcherRefusal = collectMessages(watcher.ws, {
+      until: (message) => message.type === "error",
+      timeoutMs: 2000,
+    });
+    watcher.ws.send(
+      JSON.stringify({
+        type: "cancel_prompt",
+        messageId: "message-1",
+        clientRequestId: crypto.randomUUID(),
+      })
+    );
+    expect((await watcherRefusal).find((message) => message.type === "error")).toMatchObject({
+      code: "not_session_owner",
+      message: expect.stringMatching(/can steer (this session|it)\. Start your own\.$/),
+    });
+    expect(await queryDO(stub, "SELECT id FROM messages WHERE id = ?", "message-1")).toEqual([
+      { id: "message-1" },
+    ]);
+
     const clientRequestId = crypto.randomUUID();
     const requesterMessages = collectMessages(requester.ws, {
       until: (message) => message.type === "prompt_cancelled",

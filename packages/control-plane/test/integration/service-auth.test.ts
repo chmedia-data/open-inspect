@@ -302,7 +302,7 @@ describe("sig1 service-credential authentication", () => {
     expect(response.status).toBe(401);
   });
 
-  it("persists bot creator attribution and permits cross-actor collaboration", async () => {
+  it("persists bot creator attribution and refuses steering by another actor", async () => {
     await enrollSlackActor("slack:U0001");
     await enrollSlackActor("slack:U0002");
     const created = await signedFetch({
@@ -368,14 +368,30 @@ describe("sig1 service-credential authentication", () => {
       sessions: [expect.objectContaining({ title: "Slack-owned session" })],
     });
 
-    const collaborator = await signedFetch({
+    // Another actor may read the session but only its creator may steer it.
+    const otherActorPrompt = await signedFetch({
       service: "slack-bot",
       method: "POST",
       url: `https://test.local/sessions/${createdBody.sessionId}/prompt?channel=slack:C1`,
       actor: "slack:U0002",
       body: JSON.stringify({ content: "Cross-session prompt" }),
     });
-    expect(collaborator.status).toBe(200);
+    expect(otherActorPrompt.status).toBe(403);
+    await expect(otherActorPrompt.json()).resolves.toMatchObject({
+      // An enrolled Slack actor has no display name, so the message cannot name them.
+      error: "Only the person who started this session can steer it. Start your own.",
+      code: "session_action_denied",
+      reason_code: "not_session_owner",
+    });
+
+    const creatorPrompt = await signedFetch({
+      service: "slack-bot",
+      method: "POST",
+      url: `https://test.local/sessions/${createdBody.sessionId}/prompt?channel=slack:C1`,
+      actor: "slack:U0001",
+      body: JSON.stringify({ content: "Creator prompt" }),
+    });
+    expect(creatorPrompt.status).toBe(200);
 
     const deniedByServiceCeiling = await signedFetch({
       service: "slack-bot",
@@ -389,7 +405,7 @@ describe("sig1 service-credential authentication", () => {
     });
   });
 
-  it("allows only narrow actorless session callbacks and completion reads", async () => {
+  it("allows only actorless completion reads, never an actorless stop", async () => {
     const created = await signedFetch({
       service: "linear-bot",
       method: "POST",
@@ -404,12 +420,21 @@ describe("sig1 service-credential authentication", () => {
     expect(created.status).toBe(201);
     const { sessionId } = await created.json<{ sessionId: string }>();
 
-    const linearStop = await signedFetch({
+    // Stopping is interaction, so linear-bot stops only as the Linear user who asked.
+    const actorlessStop = await signedFetch({
       service: "linear-bot",
       method: "POST",
       url: `https://test.local/sessions/${sessionId}/stop`,
     });
-    expect(linearStop.status).not.toBe(403);
+    expect(actorlessStop.status).toBe(403);
+    await expect(actorlessStop.json()).resolves.toMatchObject({ code: "service_actor_required" });
+    const creatorStop = await signedFetch({
+      service: "linear-bot",
+      method: "POST",
+      url: `https://test.local/sessions/${sessionId}/stop`,
+      actor: "linear:U-CREATOR",
+    });
+    expect(creatorStop.status).not.toBe(403);
 
     for (const service of ["slack-bot", "linear-bot"] as const) {
       for (const path of ["events", "artifacts"] as const) {

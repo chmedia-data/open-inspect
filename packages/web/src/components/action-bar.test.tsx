@@ -80,6 +80,48 @@ describe("ActionBar", () => {
     expect(screen.getByRole("button", { name: "More session actions" })).toBeInTheDocument();
   });
 
+  it("shows archive disabled, with why, to someone who may read but not steer the session", () => {
+    const reason = "Only Ada can steer this session. Start your own.";
+    render(
+      <ActionBar
+        sessionId="session-1"
+        sessionStatus="active"
+        artifacts={[]}
+        capabilities={{ ...NO_LIFECYCLE, collaborate: false }}
+        interactionRestriction={reason}
+      />
+    );
+
+    const archive = screen.getByRole("button", { name: "Archive" });
+    expect(archive).toBeDisabled();
+    expect(archive.parentElement).toHaveAttribute("title", reason);
+    expect(archive.parentElement).toHaveAttribute("aria-description", reason);
+  });
+
+  it("shows archive disabled, with why, in the mobile menu of someone else's session", () => {
+    const reason = "Only Ada can steer this session. Start your own.";
+    render(
+      <MobileSessionActions
+        sessionId="session-1"
+        sessionStatus="active"
+        artifacts={[]}
+        capabilities={{ ...NO_LIFECYCLE, collaborate: false }}
+        interactionRestriction={reason}
+        triggerRef={{ current: null }}
+        onOpenDetails={vi.fn()}
+        onOpenMedia={vi.fn()}
+      />
+    );
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Session actions" }), {
+      button: 0,
+      ctrlKey: false,
+    });
+
+    const archive = screen.getByRole("menuitem", { name: /Archive/ });
+    expect(archive).toHaveAttribute("aria-disabled", "true");
+    expect(archive).toHaveTextContent(reason);
+  });
+
   it("renders View PR for hydrated PR artifacts", () => {
     render(
       <ActionBar

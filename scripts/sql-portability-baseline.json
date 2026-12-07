@@ -78,6 +78,16 @@
         "reason": "The ownership guard triggers above expire abandoned OAuth reservations and consent transactions. Triggers cannot bind Date.now(), so they read the clock at the writer commit. A future Postgres migration supplies the equivalent with extract(epoch from now())."
       }
     },
+    "terraform/d1/migrations/0099_provider_account_scoping.sql": {
+      "create-trigger": {
+        "occurrences": ["CREATE TRIGGER", "CREATE TRIGGER", "CREATE TRIGGER", "CREATE TRIGGER"],
+        "reason": "Ownership invariants for personal provider accounts: the owner is never cleared or assigned outside a member merge, a user default names only that user's own account, and disabling or archiving an account drops the defaults that name it. They must hold for every writer at commit, including the previous worker during the deploy window and the multi-statement member merge; a TypeScript precheck races concurrent connect, retire and default writes. A future Postgres migration must supply equivalent guards."
+      },
+      "strftime": {
+        "occurrences": ["strftime(", "strftime("],
+        "reason": "One-off data backfill inside the migration (disabling ownerless accounts and switching non-compliant automation pins to api_key) stamps updated_at in epoch milliseconds; no TypeScript runs during a migration. The Postgres form is EXTRACT(EPOCH FROM now()) * 1000."
+      }
+    },
     "terraform/d1/migrations/0085_team_default_visibility.sql": {
       "create-trigger": {
         "occurrences": ["CREATE TRIGGER", "CREATE TRIGGER"],

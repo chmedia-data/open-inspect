@@ -7,6 +7,7 @@ import type { ZodError } from "zod";
 import { clientMessageSchema, type ClientMessage } from "@open-inspect/shared/types/websocket";
 import type { SessionAction } from "@open-inspect/shared";
 import type { AccessDenialReason } from "@open-inspect/shared";
+import { SESSION_OWNER_ONLY_REASON } from "@open-inspect/shared";
 import { ShutdownRecoveryRejectedError } from "../sandbox/lifecycle/ports";
 import type { Logger } from "../logger";
 import type { SessionHistoryPage } from "./event-stream";
@@ -24,7 +25,8 @@ export type RecoverShutdownCommand = Extract<ClientMessage, { type: "recover_pre
 
 export type ClientCommandAuthorization =
   | { kind: "allowed" }
-  | { kind: "denied"; reason: AccessDenialReason }
+  /** `message` explains an owner-only denial to the person refused. */
+  | { kind: "denied"; reason: AccessDenialReason; message?: string }
   | { kind: "unavailable" }
   | { kind: "revoked" };
 
@@ -226,13 +228,21 @@ export class SessionMessageRouter<Connection, Client extends ConnectedClient> {
     const result = await this.deps.clientCommands.authorize(connection, client, action);
     if (result.kind === "allowed") return true;
     if (result.kind === "revoked") return false;
+    const ownerOnly = result.kind === "denied" && result.reason === SESSION_OWNER_ONLY_REASON;
     this.deps.sockets.send(connection, {
       type: "error",
-      code: result.kind === "unavailable" ? "AUTHORIZATION_UNAVAILABLE" : "PERMISSION_REQUIRED",
+      code:
+        result.kind === "unavailable"
+          ? "AUTHORIZATION_UNAVAILABLE"
+          : ownerOnly
+            ? SESSION_OWNER_ONLY_REASON
+            : "PERMISSION_REQUIRED",
       message:
         result.kind === "unavailable"
           ? "Authorization is temporarily unavailable"
-          : `Access denied: ${result.reason}`,
+          : ownerOnly && result.message
+            ? result.message
+            : `Access denied: ${result.reason}`,
       ...(clientRequestId ? { clientRequestId } : {}),
     });
     return false;

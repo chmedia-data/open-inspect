@@ -151,7 +151,10 @@ export async function reserveAuthorization(
   let targetAccountLifecycleVersion: number | null = null;
   if (input.operation === "reconnect") {
     const snapshot = await accounts.getLifecycleSnapshot(input.providerAccountId);
-    if (!snapshot) throw new ProviderAuthorizationError("Provider account not found", 404);
+    // Only the owner reconnects an account: a credential is a seat of its named holder.
+    if (!snapshot || snapshot.account.ownerUserId !== userId) {
+      throw new ProviderAuthorizationError("Provider account not found", 404);
+    }
     const { account, lifecycleVersion } = snapshot;
     if (account.provider !== provider) {
       throw new ProviderAuthorizationError("Provider account does not match provider", 400);

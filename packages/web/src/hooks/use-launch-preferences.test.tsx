@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_HARNESS, getHarnessReasoningConfig } from "@open-inspect/shared/harnesses";
 import { DEFAULT_MODEL, type ModelCategory } from "@open-inspect/shared/models";
 import type {
-  ModelProviderAccount,
+  ModelProviderAccountListItem,
   ModelProviderSelections,
 } from "@open-inspect/shared/types/provider-accounts";
 import { useLaunchPreferences, type LaunchPreferencesInput } from "./use-launch-preferences";
@@ -16,19 +16,22 @@ const EFFORT_KEY = "open-inspect-last-selected-reasoning-effort";
 const LEGACY_PROVIDER_KEY = "open-inspect-last-provider-selections";
 const PROVIDER_KEY = "open-inspect-last-provider-selections:v1";
 const OPENAI_MODEL = "openai/gpt-6.1-sol";
-const account: ModelProviderAccount = {
+const account: ModelProviderAccountListItem = {
   id: "a".repeat(32),
   provider: "openai",
   displayName: "Personal",
   externalAccountId: null,
   status: "active",
-  createdBy: null,
-  updatedBy: null,
+  ownerUserId: "user-1",
+  createdBy: "user-1",
+  updatedBy: "user-1",
   lastVerifiedAt: null,
   lastUsedAt: null,
   createdAt: 0,
   updatedAt: 0,
   archivedAt: null,
+  usable: true,
+  manageable: true,
 };
 const pin: ModelProviderSelections = {
   openai: { mode: "provider_account", accountId: account.id },
@@ -228,7 +231,7 @@ describe("useLaunchPreferences", () => {
     const storage = memoryStorage({ [PROVIDER_KEY]: JSON.stringify(pin) });
     const { result, rerender } = renderHook(
       (providerAccounts) => useLaunchPreferences({ ...input, providerAccounts }, storage),
-      { initialProps: { accounts: [] as ModelProviderAccount[], loading: true } }
+      { initialProps: { accounts: [] as ModelProviderAccountListItem[], loading: true } }
     );
 
     expect(result.current.providerSelections).toEqual(pin);
@@ -247,6 +250,20 @@ describe("useLaunchPreferences", () => {
 
     rerender({ accounts: [account], loading: false });
     expect(result.current.providerSelections).toEqual({});
+  });
+
+  it("drops a pin to an account the caller can see but not use", () => {
+    const storage = memoryStorage({ [PROVIDER_KEY]: JSON.stringify(pin) });
+    const othersAccount = { ...account, ownerUserId: "user-2", usable: false };
+    const { result } = renderHook(() =>
+      useLaunchPreferences(
+        { ...input, providerAccounts: { accounts: [othersAccount], loading: false } },
+        storage
+      )
+    );
+
+    expect(result.current.providerSelections).toEqual({});
+    expect(storage.getItem(PROVIDER_KEY)).toBe("{}");
   });
 
   it("drops incompatible harness pins permanently, but retains unrelated provider pins", () => {

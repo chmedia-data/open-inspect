@@ -25,6 +25,10 @@ import type {
   SessionProviderAuthMode,
 } from "@open-inspect/shared/types/provider-accounts";
 import { resolveSessionProviderAuth } from "./session/provider-account-resolution";
+import {
+  automationProviderAccountUserId,
+  type AutomationProviderAccountOwner,
+} from "./model-provider-accounts/automation-provider-selection";
 
 export class HarnessAdmissionError extends Error {
   constructor(
@@ -153,15 +157,22 @@ export async function validateHarnessExecution(
   if (incompatible) throw new HarnessAdmissionError(incompatible.message);
 }
 
-/** Validate live defaults on save, but never turn them into persisted automation pins. */
+/** Validate the routing an automation's runs will get, exactly as launch resolves it. */
 export async function validateHarnessAutomationAuth(
   db: SqlDatabase,
   harness: HarnessId,
   model: string,
-  explicit: ModelProviderSelections
+  explicit: ModelProviderSelections,
+  owner: AutomationProviderAccountOwner
 ): Promise<void> {
   if (getHarnessCapabilities(harness).selectionPolicy === "legacy_fallback") return;
-  const resolved = await resolveSessionProviderAuth(db, { harness, unattended: true, explicit });
+  const resolved = await resolveSessionProviderAuth(db, {
+    harness,
+    unattended: true,
+    explicit,
+    userId: automationProviderAccountUserId(owner),
+    useDefaults: false,
+  });
   const incompatible = checkHarnessCompatibility(
     harness,
     model,

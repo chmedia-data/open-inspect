@@ -415,7 +415,8 @@ export function SessionRightSidebarContent({
             {!sessionState
               ? "Loading workspace tools…"
               : !capabilities.sandboxAccess
-                ? "Sandbox access is not available with your permissions."
+                ? (sessionState.interactionRestriction ??
+                  "Sandbox access is not available with your permissions.")
                 : "Sandbox tools will appear here when available."}
           </p>
         )}

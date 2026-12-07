@@ -140,6 +140,33 @@ describe("prompt harness refusal", () => {
     });
   });
 
+  it("keeps the control plane's message when only the session's owner may steer it", async () => {
+    const message = "Only Ada can steer this session. Start your own.";
+    const fetch = vi.fn(async () =>
+      okJson(
+        { error: message, code: "session_action_denied", reason_code: "not_session_owner" },
+        403
+      )
+    );
+
+    expect(await sendPrompt(makeEnv(fetch), promptOptions)).toEqual({
+      ok: false,
+      reason: "session_owner_only",
+      message,
+    });
+  });
+
+  it("treats another session action denial as forbidden", async () => {
+    const fetch = vi.fn(async () =>
+      okJson({ error: "Forbidden", code: "session_action_denied", reason_code: "not_member" }, 403)
+    );
+
+    expect(await sendPrompt(makeEnv(fetch), promptOptions)).toEqual({
+      ok: false,
+      reason: "forbidden",
+    });
+  });
+
   it.each([
     { error: "Invalid attachment" },
     { code: "HARNESS_MODEL_INCOMPATIBLE" },

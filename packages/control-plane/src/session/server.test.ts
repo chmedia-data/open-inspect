@@ -485,6 +485,27 @@ describe("SessionServer", () => {
     });
   });
 
+  it("tells someone refused a command on another's session why, in the owner's words", async () => {
+    const { server, sockets, clientCommands } = createHarness();
+    vi.mocked(clientCommands.authorize).mockResolvedValue({
+      kind: "denied",
+      reason: "not_session_owner",
+      message: "Only Ada can steer this session. Start your own.",
+    });
+
+    await server.onMessage(
+      "client",
+      JSON.stringify({ type: "prompt", content: "work", clientRequestId: "request-1" })
+    );
+
+    expect(sockets.send).toHaveBeenCalledWith("client", {
+      type: "error",
+      code: "not_session_owner",
+      message: "Only Ada can steer this session. Start your own.",
+    });
+    expect(clientCommands.submitPrompt).not.toHaveBeenCalled();
+  });
+
   it("drops authenticated-only commands when no client mapping exists", async () => {
     const { server, clientCommands, setClient } = createHarness();
     setClient(null);

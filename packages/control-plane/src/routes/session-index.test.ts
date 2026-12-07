@@ -15,6 +15,7 @@ const mockSessionIndexStore = {
   listInboxSnapshot: vi.fn(),
   delete: vi.fn(),
   updateReadState: vi.fn(),
+  listProviderAccountBound: vi.fn(async () => new Set<string>()),
 };
 
 vi.mock("../db/session-index", () => ({
@@ -726,15 +727,21 @@ describe("scoped inbox routes", () => {
       expect(paged).toMatchObject({
         items: [
           {
+            // Interaction is the owner's: the viewer reads both, steers neither.
             rootSession: {
-              capabilities: { canRead: true, canDelete: mode !== "on" },
+              capabilities: {
+                canRead: true,
+                canCollaborate: false,
+                canSandbox: false,
+                canDelete: mode !== "on",
+              },
             },
             descendantSessions: [
               {
                 capabilities: {
                   canRead: true,
-                  canCollaborate: true,
-                  canSandbox: true,
+                  canCollaborate: false,
+                  canSandbox: false,
                   canDelete: false,
                   canManageCollaborators: false,
                 },

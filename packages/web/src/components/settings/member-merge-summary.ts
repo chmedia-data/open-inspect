@@ -43,6 +43,7 @@ const COUNT_EFFECTS: Record<UserMergeCountKey, CountEffect> = {
     "model provider connection",
     "model provider connections"
   ),
+  providerAccountsOwnedRepointed: moved("provider account", "provider accounts"),
   memoryAuthorsRepointed: REATTRIBUTED,
   memoryRevisionAuthorsRepointed: REATTRIBUTED,
   memoryDecidersRepointed: REATTRIBUTED,
@@ -54,8 +55,7 @@ const COUNT_EFFECTS: Record<UserMergeCountKey, CountEffect> = {
   providerAccountAuthorizationAttemptsRepointed: REATTRIBUTED,
   providerAccountsCreatedRepointed: REATTRIBUTED,
   providerAccountsUpdatedRepointed: REATTRIBUTED,
-  providerAccountDefaultsCreatedRepointed: REATTRIBUTED,
-  providerAccountDefaultsUpdatedRepointed: REATTRIBUTED,
+  providerAccountUserDefaultsRepointed: REATTRIBUTED,
   skillsCreatedRepointed: REATTRIBUTED,
   skillsUpdatedRepointed: REATTRIBUTED,
   skillRevisionsCreatedRepointed: REATTRIBUTED,
@@ -67,6 +67,10 @@ const COUNT_EFFECTS: Record<UserMergeCountKey, CountEffect> = {
   sessionCollaboratorsDeduped: DUPLICATE,
   memoryPreferencesDeduped: { kind: "replaced_setting", label: "memory preferences" },
   keyboardShortcutPreferencesDeduped: { kind: "replaced_setting", label: "keyboard shortcuts" },
+  providerAccountUserDefaultsDeduped: {
+    kind: "replaced_setting",
+    label: "default provider accounts",
+  },
   skillProfilesDeduped: { kind: "combined_skill_profile" },
   teamLeadRolesPromoted: { kind: "team_lead_promotion" },
   skillProfileItemsMerged: DETAIL,

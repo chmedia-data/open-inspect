@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 /// <reference types="@testing-library/jest-dom" />
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import * as matchers from "@testing-library/jest-dom/matchers";
 import { toast } from "sonner";
 import type {
-  ModelProviderAccount,
   ModelProviderAccountDefault,
+  ModelProviderAccountListItem,
 } from "@open-inspect/shared/types/provider-accounts";
 import { ProviderAccountsSettings } from "./provider-accounts-settings";
 import { CHATGPT_DEVICE_AUTHORIZATION_SETTINGS_URL } from "./provider-device-authorization-dialog";
@@ -19,6 +19,7 @@ afterEach(cleanup);
 const refresh = vi.fn();
 const runAction = vi.fn();
 const setDefault = vi.fn();
+const clearDefault = vi.fn();
 const startAuthorization = vi.fn();
 const pollAuthorization = vi.fn();
 const cancelAuthorization = vi.fn();
@@ -39,13 +40,26 @@ const account = {
   displayName: "Team ChatGPT",
   externalAccountId: "acct_public",
   status: "active" as const,
-  createdBy: null,
-  updatedBy: null,
+  ownerUserId: "user-1",
+  createdBy: "user-1",
+  updatedBy: "user-1",
   lastVerifiedAt: null,
   lastUsedAt: null,
   createdAt: 1,
   updatedAt: 1,
   archivedAt: null,
+  usable: true,
+  manageable: true,
+};
+const colleagueAccount = {
+  ...account,
+  id: "1".repeat(32),
+  displayName: "Colleague ChatGPT",
+  externalAccountId: "acct_colleague",
+  ownerUserId: "user-2",
+  createdBy: "user-2",
+  updatedBy: "user-2",
+  usable: false,
 };
 const claudeAccount = {
   ...account,
@@ -62,7 +76,7 @@ const authorizationCodeStart = {
   expiresAt: Date.now() + 60_000,
   expiresInMs: 60_000,
 };
-let accountsResult: ModelProviderAccount[];
+let accountsResult: ModelProviderAccountListItem[];
 let defaultsResult: ModelProviderAccountDefault[];
 let allowedPermissions: Set<string> | null;
 
@@ -70,6 +84,20 @@ vi.mock("@/hooks/use-current-user-authorization", () => ({
   useCurrentUserAuthorization: () => ({
     hasPermission: (permission: string) =>
       allowedPermissions === null || allowedPermissions.has(permission),
+  }),
+}));
+
+vi.mock("@/hooks/use-workspace-administration", () => ({
+  useWorkspaceAdministration: () => ({
+    members: [
+      {
+        userId: "user-2",
+        displayName: "Colleague Name",
+        email: null,
+        suspendedAt: null,
+        role: { id: "member", key: "member", name: "Member" },
+      },
+    ],
   }),
 }));
 
@@ -89,6 +117,7 @@ vi.mock("@/hooks/use-provider-accounts", () => ({
   reconnectProviderAccount: (...args: unknown[]) => reconnectAccount(...args),
   renameProviderAccount: vi.fn(),
   setProviderAccountDefault: (...args: unknown[]) => setDefault(...args),
+  clearProviderAccountDefault: (...args: unknown[]) => clearDefault(...args),
   startProviderDeviceAuthorization: (...args: unknown[]) => startAuthorization(...args),
   pollProviderDeviceAuthorization: (...args: unknown[]) => pollAuthorization(...args),
   cancelProviderDeviceAuthorization: (...args: unknown[]) => cancelAuthorization(...args),
@@ -99,12 +128,37 @@ vi.mock("@/hooks/use-provider-accounts", () => ({
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
+beforeAll(() => {
+  // Radix Select uses pointer capture, which jsdom lacks.
+  Element.prototype.hasPointerCapture = () => false;
+  Element.prototype.releasePointerCapture = () => {};
+  Element.prototype.scrollIntoView = vi.fn();
+});
+
+function openActions(displayName: string) {
+  fireEvent.pointerDown(screen.getByRole("button", { name: `More actions for ${displayName}` }), {
+    button: 0,
+    ctrlKey: false,
+  });
+}
+
+const openaiDefault = (
+  unattendedMode: ModelProviderAccountDefault["unattendedMode"]
+): ModelProviderAccountDefault => ({
+  provider: "openai",
+  providerAccountId: account.id,
+  unattendedMode,
+  createdAt: 1,
+  updatedAt: 1,
+});
+
 describe("ProviderAccountsSettings", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     refresh.mockResolvedValue(undefined);
     runAction.mockResolvedValue(undefined);
     setDefault.mockResolvedValue(undefined);
+    clearDefault.mockResolvedValue(undefined);
     startAuthorization.mockResolvedValue({
       transactionId: "b".repeat(64),
       provider: "openai",
@@ -137,11 +191,15 @@ describe("ProviderAccountsSettings", () => {
 
   it("keeps read-only account details visible without management actions", () => {
     allowedPermissions = new Set(["provider_accounts.read"]);
+    accountsResult = [{ ...account, manageable: false }];
 
     render(<ProviderAccountsSettings />);
 
     expect(screen.getByText("Team ChatGPT")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Add account" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Connect" })).not.toBeInTheDocument();
+    for (const trigger of screen.getAllByRole("combobox", { name: "Default account" })) {
+      expect(trigger).toBeDisabled();
+    }
     expect(
       screen.queryByRole("button", { name: "More actions for Team ChatGPT" })
     ).not.toBeInTheDocument();
@@ -168,7 +226,7 @@ describe("ProviderAccountsSettings", () => {
 
   it("starts OpenAI add, renders exact external links, and copies the device code", async () => {
     render(<ProviderAccountsSettings />);
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Add account" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Connect" }), {
       button: 0,
       ctrlKey: false,
     });
@@ -214,7 +272,7 @@ describe("ProviderAccountsSettings", () => {
     });
 
     render(<ProviderAccountsSettings />);
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Add account" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Connect" }), {
       button: 0,
       ctrlKey: false,
     });
@@ -233,7 +291,7 @@ describe("ProviderAccountsSettings", () => {
 
   it("cancels an unfinished authorization when the dialog closes", async () => {
     render(<ProviderAccountsSettings />);
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Add account" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Connect" }), {
       button: 0,
       ctrlKey: false,
     });
@@ -259,7 +317,7 @@ describe("ProviderAccountsSettings", () => {
       });
 
     render(<ProviderAccountsSettings />);
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Add account" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Connect" }), {
       button: 0,
       ctrlKey: false,
     });
@@ -303,11 +361,11 @@ describe("ProviderAccountsSettings", () => {
     });
     render(<ProviderAccountsSettings />);
 
-    expect(screen.getByRole("heading", { name: "Connected accounts" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Your accounts" })).toBeInTheDocument();
     expect(screen.getByText("Team ChatGPT")).toBeInTheDocument();
     expect(screen.getByText("SuperGrok")).toBeInTheDocument();
 
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Add account" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Connect" }), {
       button: 0,
       ctrlKey: false,
     });
@@ -362,7 +420,7 @@ describe("ProviderAccountsSettings", () => {
     render(<ProviderAccountsSettings />);
 
     expect(screen.getByText("Claude")).toBeInTheDocument();
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Add account" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Connect" }), {
       button: 0,
       ctrlKey: false,
     });
@@ -385,7 +443,7 @@ describe("ProviderAccountsSettings", () => {
 
   it("connects a Claude setup token through the direct path", async () => {
     render(<ProviderAccountsSettings />);
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Add account" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Connect" }), {
       button: 0,
       ctrlKey: false,
     });
@@ -415,7 +473,7 @@ describe("ProviderAccountsSettings", () => {
   it("closes the setup token form once the connect succeeds even if the refresh fails", async () => {
     refresh.mockRejectedValueOnce(new Error("Failed to load provider accounts"));
     render(<ProviderAccountsSettings />);
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Add account" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Connect" }), {
       button: 0,
       ctrlKey: false,
     });
@@ -497,7 +555,7 @@ describe("ProviderAccountsSettings", () => {
 
   it("keeps the changing countdown outside the live region", async () => {
     render(<ProviderAccountsSettings />);
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Add account" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Connect" }), {
       button: 0,
       ctrlKey: false,
     });
@@ -511,71 +569,78 @@ describe("ProviderAccountsSettings", () => {
     expect(liveRegion).not.toHaveTextContent("expires in");
   });
 
-  it("shows an actionable empty state when automated sessions have no default", () => {
+  it("starts every provider without a default, falling back to the API key", () => {
     render(<ProviderAccountsSettings />);
 
-    expect(screen.getByRole("heading", { name: "Automated sessions" })).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        "Choose credentials for sessions started by automations, bots, or other agents."
-      )
-    ).toBeInTheDocument();
-    expect(screen.queryByLabelText("Automated authentication")).not.toBeInTheDocument();
-    expect(screen.getAllByText("No default account selected")).toHaveLength(3);
-    expect(screen.getAllByText("Choose Make default from an account above.")).toHaveLength(3);
+    expect(screen.getByRole("heading", { name: "Your defaults" })).toBeInTheDocument();
+    expect(screen.getAllByRole("combobox", { name: "Default account" })).toHaveLength(3);
+    for (const trigger of screen.getAllByRole("combobox", { name: "Default account" })) {
+      expect(trigger).toHaveTextContent("No default (API key)");
+    }
+    for (const trigger of screen.getAllByRole("combobox", { name: "Bot sessions" })) {
+      expect(trigger).toBeDisabled();
+    }
     expect(screen.getAllByTitle("OpenAI")).not.toHaveLength(0);
     expect(screen.getAllByTitle("Grok")).not.toHaveLength(0);
     expect(screen.getAllByTitle("Anthropic")).not.toHaveLength(0);
   });
 
-  it("names the effective account used by automated sessions", () => {
-    defaultsResult = [
-      {
-        provider: "openai",
-        providerAccountId: account.id,
-        unattendedMode: "provider_account",
-        createdBy: null,
-        updatedBy: null,
-        createdAt: 1,
-        updatedAt: 1,
-      },
-    ];
+  it("names the caller's default and its unattended mode", () => {
+    defaultsResult = [openaiDefault("provider_account")];
     render(<ProviderAccountsSettings />);
 
-    expect(screen.getByLabelText("Automated authentication")).toHaveTextContent(
-      "Use default: Team ChatGPT"
+    expect(screen.getAllByRole("combobox", { name: "Default account" })[0]).toHaveTextContent(
+      "Team ChatGPT"
     );
-    expect(screen.getByText("Default for automation")).toBeInTheDocument();
+    expect(screen.getAllByRole("combobox", { name: "Bot sessions" })[0]).toHaveTextContent(
+      "Use my default account"
+    );
+    expect(screen.getByText("Your default")).toBeInTheDocument();
   });
 
-  it("does not label the stored account as the automation default in API key mode", () => {
-    defaultsResult = [
-      {
-        provider: "openai",
-        providerAccountId: account.id,
-        unattendedMode: "api_key",
-        createdBy: null,
-        updatedBy: null,
-        createdAt: 1,
-        updatedAt: 1,
-      },
-    ];
+  it("sets the caller's own default from the defaults section", async () => {
     render(<ProviderAccountsSettings />);
 
-    expect(screen.getByLabelText("Automated authentication")).toHaveTextContent(
-      "No account (API key)"
+    fireEvent.click(screen.getAllByRole("combobox", { name: "Default account" })[0]);
+    fireEvent.click(
+      within(screen.getByRole("listbox")).getByRole("option", { name: "Team ChatGPT" })
     );
-    expect(screen.queryByText("Default for automation")).not.toBeInTheDocument();
+
+    await waitFor(() =>
+      expect(setDefault).toHaveBeenCalledWith("openai", account.id, "provider_account")
+    );
+  });
+
+  it("switches bot sessions to the API key", async () => {
+    defaultsResult = [openaiDefault("provider_account")];
+    render(<ProviderAccountsSettings />);
+
+    fireEvent.click(screen.getAllByRole("combobox", { name: "Bot sessions" })[0]);
+    fireEvent.click(
+      within(screen.getByRole("listbox")).getByRole("option", { name: "Use the API key" })
+    );
+
+    await waitFor(() => expect(setDefault).toHaveBeenCalledWith("openai", account.id, "api_key"));
+  });
+
+  it("clears the caller's own default", async () => {
+    defaultsResult = [openaiDefault("api_key")];
+    render(<ProviderAccountsSettings />);
+
+    fireEvent.click(screen.getAllByRole("combobox", { name: "Default account" })[0]);
+    fireEvent.click(
+      within(screen.getByRole("listbox")).getByRole("option", { name: "No default (API key)" })
+    );
+
+    await waitFor(() => expect(clearDefault).toHaveBeenCalledWith("openai"));
+    expect(setDefault).not.toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledWith("Default cleared");
   });
 
   it("sets the provider default from the account row", async () => {
     render(<ProviderAccountsSettings />);
 
-    expect(screen.queryByRole("combobox", { name: "Default account" })).not.toBeInTheDocument();
-    fireEvent.pointerDown(screen.getByRole("button", { name: "More actions for Team ChatGPT" }), {
-      button: 0,
-      ctrlKey: false,
-    });
+    openActions("Team ChatGPT");
     fireEvent.click(await screen.findByRole("menuitem", { name: "Make default" }));
 
     await waitFor(() => {
@@ -592,17 +657,7 @@ describe("ProviderAccountsSettings", () => {
         })
     );
     accountsResult = [account, { ...account, id: "c".repeat(32), displayName: "Backup ChatGPT" }];
-    defaultsResult = [
-      {
-        provider: "openai",
-        providerAccountId: account.id,
-        unattendedMode: "provider_account",
-        createdBy: null,
-        updatedBy: null,
-        createdAt: 1,
-        updatedAt: 1,
-      },
-    ];
+    defaultsResult = [openaiDefault("provider_account")];
     render(<ProviderAccountsSettings />);
 
     fireEvent.pointerDown(screen.getByRole("button", { name: "More actions for Team ChatGPT" }), {
@@ -611,13 +666,75 @@ describe("ProviderAccountsSettings", () => {
     });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Verify" }));
 
-    expect(screen.getByRole("button", { name: "Add account" })).toBeDisabled();
-    expect(screen.getAllByLabelText("Automated authentication")[0]).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Connect" })).toBeDisabled();
+    expect(screen.getAllByRole("combobox", { name: "Default account" })[0]).toBeDisabled();
     expect(screen.getByRole("button", { name: "More actions for Backup ChatGPT" })).toBeDisabled();
     expect(runAction).toHaveBeenCalledTimes(1);
 
     await act(async () => finishAction());
-    await waitFor(() => expect(screen.getByRole("button", { name: "Add account" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Connect" })).toBeEnabled());
+  });
+
+  it("lets a member connect and run every owner action on their own account", async () => {
+    allowedPermissions = new Set(["provider_accounts.read", "provider_accounts.manage_own"]);
+    render(<ProviderAccountsSettings />);
+
+    expect(screen.getByRole("button", { name: "Connect" })).toBeEnabled();
+    expect(screen.getByText("Owner: You")).toBeInTheDocument();
+    expect(screen.getByText(/Connected subscriptions are personal/)).toBeInTheDocument();
+    openActions("Team ChatGPT");
+    for (const name of ["Reconnect", "Verify", "Make default", "Rename", "Disable", "Archive"]) {
+      expect(await screen.findByRole("menuitem", { name })).toBeInTheDocument();
+    }
+  });
+
+  it("shows an administrator other members' accounts as not usable, with lifecycle actions only", async () => {
+    accountsResult = [account, colleagueAccount];
+    render(<ProviderAccountsSettings />);
+
+    const others = screen
+      .getByRole("heading", { name: "Other members' accounts" })
+      .closest("section")!;
+    expect(within(others).getByText("Colleague ChatGPT")).toBeInTheDocument();
+    expect(within(others).getAllByText(/Not usable by you/).length).toBeGreaterThan(0);
+    expect(within(others).getByText("Owner: Colleague Name")).toBeInTheDocument();
+    const yours = screen.getByRole("heading", { name: "Your accounts" }).closest("section")!;
+    expect(within(yours).queryByText("Colleague ChatGPT")).not.toBeInTheDocument();
+
+    openActions("Colleague ChatGPT");
+    expect(await screen.findByRole("menuitem", { name: "Disable" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Archive" })).toBeInTheDocument();
+    for (const name of ["Reconnect", "Verify", "Make default", "Rename"]) {
+      expect(screen.queryByRole("menuitem", { name })).not.toBeInTheDocument();
+    }
+    fireEvent.click(screen.getByRole("menuitem", { name: "Disable" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Disable" }));
+    await waitFor(() => expect(runAction).toHaveBeenCalledWith(colleagueAccount.id, "disable"));
+  });
+
+  it("never offers another member's account as a default", () => {
+    accountsResult = [account, colleagueAccount];
+    render(<ProviderAccountsSettings />);
+
+    fireEvent.click(screen.getAllByRole("combobox", { name: "Default account" })[0]);
+    const listbox = within(screen.getByRole("listbox"));
+    expect(listbox.getByRole("option", { name: "Team ChatGPT" })).toBeInTheDocument();
+    expect(listbox.queryByRole("option", { name: "Colleague ChatGPT" })).not.toBeInTheDocument();
+  });
+
+  it("only archives an ownerless legacy account", () => {
+    accountsResult = [
+      { ...colleagueAccount, ownerUserId: null, createdBy: null, status: "disabled" },
+    ];
+    render(<ProviderAccountsSettings />);
+
+    expect(screen.getByText("Owner: No owner")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "This account has no recorded owner. It stays disabled and can only be archived."
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Enable" })).not.toBeInTheDocument();
   });
 
   it("shows primary actions only for accounts needing intervention", async () => {
@@ -655,7 +772,7 @@ describe("ProviderAccountsSettings", () => {
 
     expect(screen.getByRole("button", { name: "Reconnect" })).toBeInTheDocument();
     expect(
-      screen.getByText("This account cannot start new sessions until it is reconnected.")
+      screen.getByText("This account cannot start new sessions until its owner reconnects it.")
     ).toBeInTheDocument();
     fireEvent.pointerDown(screen.getByRole("button", { name: "More actions for Team ChatGPT" }), {
       button: 0,

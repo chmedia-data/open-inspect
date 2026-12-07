@@ -320,6 +320,9 @@ export async function handleCreateSession(
   try {
     providerAuth = await resolveSessionProviderAuth(ctx.db, {
       explicit: body.providerSelections,
+      // Subscription seats are personal: the session binds only the account or default of the
+      // person it runs for, which for a bot is the human behind it.
+      userId: resolvedUserId,
       unattended: spawnSource !== undefined && spawnSource !== "user",
       harness,
     });

@@ -67,6 +67,7 @@ async function delegate(options: {
   envDefaultModel?: string;
   userModel?: string;
   existingSession?: boolean;
+  promptResponse?: () => Response;
 }) {
   const { kv, store, putCalls } = createFakeKV({
     "oauth:client-credentials:org-1": validToken(),
@@ -122,7 +123,9 @@ async function delegate(options: {
         status: "created",
       } satisfies CreateSessionResponse);
     }
-    if (path === "/sessions/session-xyz/prompt") return Response.json({ ok: true });
+    if (path === "/sessions/session-xyz/prompt") {
+      return options.promptResponse?.() ?? Response.json({ ok: true });
+    }
     if (path === "/sessions/session-xyz/events") return Response.json({ events: [] });
     throw new Error(`Unexpected control-plane fetch to ${path}`);
   });
@@ -344,5 +347,34 @@ describe("handleAgentSessionEvent harness selection", () => {
     expect(activities).toContain("Follow-up sent to existing session.");
     expect(activities).not.toContain("cannot run on");
     expect(issueSessionWrites).toBe(0);
+  });
+
+  it("tells someone else in the thread that only the session's owner can steer it", async () => {
+    const refusal = "Only Ada can steer this session. Start your own.";
+    const { activities, activityContents } = await delegate({
+      config: null,
+      existingSession: true,
+      promptResponse: () =>
+        Response.json(
+          { error: refusal, code: "session_action_denied", reason_code: "not_session_owner" },
+          { status: 403 }
+        ),
+    });
+
+    expect(activityContents).toContainEqual({ type: "error", body: refusal });
+    expect(activities).not.toContain("Follow-up sent to existing session.");
+  });
+
+  it("keeps the generic follow-up failure for other refusals", async () => {
+    const { activityContents } = await delegate({
+      config: null,
+      existingSession: true,
+      promptResponse: () => Response.json({ error: "Forbidden" }, { status: 403 }),
+    });
+
+    expect(activityContents).toContainEqual({
+      type: "error",
+      body: "Failed to send follow-up to the existing session.",
+    });
   });
 });

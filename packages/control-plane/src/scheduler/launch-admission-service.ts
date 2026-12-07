@@ -16,15 +16,20 @@ export interface LaunchAdmissionOperations {
     targets: ReadonlyMap<string, LaunchTargetSnapshot>;
     teamGrantsVersion: TeamGrantsVersion;
   } | null>;
-  resolveProviderAuth(automation: AutomationRow): Promise<ProviderAuthSnapshot>;
+  /** `executionUserId` is who the firing runs as; the automation's owner when absent. */
+  resolveProviderAuth(
+    automation: AutomationRow,
+    executionUserId?: string
+  ): Promise<ProviderAuthSnapshot>;
 }
 
 export interface AutomationLaunchAdmissionServiceDeps {
   resolveTarget(automation: AutomationRow, run: AutomationRunRow): Promise<AutomationSessionTarget>;
   grants: Pick<TeamRepositoryGrantStore, "covers">;
   resolveProviderAuth(
-    automationId: string,
-    harness: HarnessId
+    automation: AutomationRow,
+    harness: HarnessId,
+    executionUserId?: string
   ): Promise<SessionModelProviderAuthInput[]>;
   validateHarness(
     input: Parameters<typeof validateHarnessExecution>[1],
@@ -58,10 +63,17 @@ export class AutomationLaunchAdmissionService implements LaunchAdmissionOperatio
   }
 
   /** Freeze provider routing before admission; configuration errors become child launch failures. */
-  async resolveProviderAuth(automation: AutomationRow): Promise<ProviderAuthSnapshot> {
+  async resolveProviderAuth(
+    automation: AutomationRow,
+    executionUserId?: string
+  ): Promise<ProviderAuthSnapshot> {
     try {
       const harness = getValidHarnessOrDefault(automation.harness);
-      const providerAuth = await this.deps.resolveProviderAuth(automation.id, harness);
+      const providerAuth = await this.deps.resolveProviderAuth(
+        automation,
+        harness,
+        executionUserId
+      );
       await this.deps.validateHarness(
         { harness, model: automation.model, reasoningEffort: automation.reasoning_effort },
         Object.fromEntries(providerAuth.map((auth) => [auth.provider, auth.authMode]))

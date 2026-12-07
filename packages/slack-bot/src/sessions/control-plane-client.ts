@@ -14,6 +14,7 @@ import { signedControlPlaneFetch, type ControlPlaneEnv } from "../internal-auth"
 import { createLogger } from "../logger";
 import { buildSessionTargetRequestFields, targetId, type SlackSessionTarget } from "../targets";
 import type { CallbackContext } from "@open-inspect/shared/types/session-api";
+import { sessionOwnerOnlyRefusal } from "@open-inspect/shared/types/session-access";
 import { OUTBOUND_REQUEST_TIMEOUT_MS } from "../request-options";
 import type { SlackActorIdentity } from "../user-identity";
 import { z } from "zod";
@@ -55,7 +56,12 @@ export type SendPromptResult =
   | { ok: true; data: SendPromptResponse }
   | { ok: false; reason: "stale" | "forbidden" | "transient" | "channel_scope_denied" }
   /** The session's harness cannot run the prompt's model; `message` is the control plane's explanation. */
-  | { ok: false; reason: "harness_model_incompatible"; message: string };
+  | { ok: false; reason: "harness_model_incompatible"; message: string }
+  /**
+   * Only the session's owner (or, on a team-owned automation's run, its team) may steer it;
+   * `message` is the control plane's explanation.
+   */
+  | { ok: false; reason: "session_owner_only"; message: string };
 
 export interface CreateSessionFailure {
   error: { status: number; code?: string; reasonCode?: string; repository?: string };
@@ -299,6 +305,8 @@ export async function sendPrompt(
       if (response.status === 400 && body.code === "HARNESS_MODEL_INCOMPATIBLE" && body.error) {
         return { ok: false, reason: "harness_model_incompatible", message: body.error };
       }
+      const ownerOnly = sessionOwnerOnlyRefusal(response.status, body);
+      if (ownerOnly) return { ok: false, reason: "session_owner_only", message: ownerOnly };
       return {
         ok: false,
         reason:

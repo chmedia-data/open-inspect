@@ -27,6 +27,11 @@ const sessionStateSchema = z.object({
   visibility: sessionVisibilitySchema.optional(),
   collaborators: z.array(z.string()).optional(),
   capabilities: sessionCapabilitiesSchema.optional(),
+  /**
+   * Why this viewer may not interact with the session (prompt it, open its sandbox, stop or
+   * archive it), or null. Per viewer, like `capabilities`: interaction is the owner's alone.
+   */
+  interactionRestriction: z.string().nullable().optional(),
   title: z.string().nullable(),
   repoOwner: z.string().nullable(),
   repoName: z.string().nullable(),

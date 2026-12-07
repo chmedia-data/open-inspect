@@ -40,7 +40,7 @@ export async function cleanD1Tables(): Promise<void> {
     DELETE FROM sessions;
     DELETE FROM model_provider_account_authorization_attempts;
     DELETE FROM model_provider_account_authorizations;
-    DELETE FROM model_provider_account_defaults;
+    DELETE FROM user_model_provider_defaults;
     DELETE FROM model_provider_account_credentials;
     DELETE FROM model_provider_accounts;
     DELETE FROM skill_profile_items;

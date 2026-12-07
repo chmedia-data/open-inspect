@@ -20,6 +20,11 @@ export interface SessionActionProps {
   onArchive?: () => void | Promise<void>;
   onUnarchive?: () => void | Promise<void>;
   capabilities: SessionCapabilities;
+  /**
+   * Why the viewer may read the session but not interact with it (only its owner may); lifecycle
+   * controls show disabled with this reason instead of disappearing.
+   */
+  interactionRestriction?: string | null;
 }
 
 /** One PR a session-level action can open, ready to render as a link. */

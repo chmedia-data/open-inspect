@@ -56,7 +56,11 @@ function createEnv(options?: { actorAuthorized?: boolean }) {
             };
             return identityStatement;
           }
-          if (options?.actorAuthorized && sql.includes("SELECT * FROM sessions")) {
+          if (
+            options?.actorAuthorized &&
+            sql.startsWith("SELECT *") &&
+            sql.includes("FROM sessions WHERE id")
+          ) {
             const sessionStatement = {
               bind: vi.fn(() => sessionStatement),
               first: vi.fn(async () => TEST_SESSION_ROW),

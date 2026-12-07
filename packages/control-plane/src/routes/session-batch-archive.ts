@@ -26,7 +26,7 @@ const SKIPPED_REASON_BY_DENIAL = {
   private: "missing_permission",
   missing_permission: "missing_permission",
   not_owner_or_lead: "missing_permission",
-  not_collaborator: "missing_permission",
+  not_session_owner: "missing_permission",
 } as const satisfies Record<
   AccessDenialReason,
   SessionBatchArchiveResponse["skipped"][number]["reason"]

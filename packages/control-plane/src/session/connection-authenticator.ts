@@ -1,7 +1,11 @@
 import { isSessionPromptable } from "@open-inspect/shared/types/session-activity";
 import type { EffectiveAuthorization } from "@open-inspect/shared/rbac";
 import {
+  SESSION_OWNER_ONLY_REASON,
   checkSessionAccess,
+  sessionInteractionDenial,
+  sharesTeamInteraction,
+  sessionOwnerOnlyMessage,
   type AccessDenialReason,
   type AccessDecision,
   type SessionAction,
@@ -80,6 +84,11 @@ export interface SessionConnectionAuthenticatorDeps {
     reason: AccessDenialReason,
     connectionId: string
   ) => Promise<void>;
+  /**
+   * Why someone other than the owner may not steer this session, naming its owner. Display only:
+   * the access rules refuse the interaction itself.
+   */
+  describeOwnerOnlyRefusal?: (row: SessionAccessRow) => Promise<string>;
   /** The session-scoped logger; upgrade/subscribe paths also receive request-scoped children. */
   log: Logger;
 }
@@ -450,6 +459,12 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
         }
       }
       const enrichment = await this.deps.snapshotReader.resolveSessionSnapshotEnrichment();
+      const capabilities = effectiveSessionCapabilities(
+        resolution.viewer,
+        resolution.row,
+        resolution.mode
+      );
+      const interactionRestriction = await this.resolveInteractionRestriction(resolution, log);
       const clientInfo: ClientInfo = {
         participantId: participant.id,
         userId: participant.canonical_user_id ?? participant.user_id,
@@ -467,8 +482,9 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
             ws,
             clientInfo,
             enrichment,
-            effectiveSessionCapabilities(resolution.viewer, resolution.row, resolution.mode),
-            canManageSessionBudget(resolution.row.ownerUserId, resolution.authorization)
+            capabilities,
+            canManageSessionBudget(resolution.row.ownerUserId, resolution.authorization),
+            interactionRestriction
           )
         );
         if (!activated) {
@@ -511,7 +527,8 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
     client: ClientInfo,
     enrichment: Parameters<SessionSnapshotReader["readSessionSnapshot"]>[0],
     capabilities: SessionCapabilities,
-    canManageBudget: boolean
+    canManageBudget: boolean,
+    interactionRestriction: string | null
   ): boolean {
     const { wsManager, snapshotReader } = this.deps;
     const snapshot = snapshotReader.readSessionSnapshot(enrichment);
@@ -524,7 +541,11 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
       !wsManager.send(ws, {
         type: "subscribed",
         ...authorizedSnapshot,
-        session: { ...authorizedSnapshot.session, capabilities },
+        session: {
+          ...authorizedSnapshot.session,
+          capabilities,
+          interactionRestriction,
+        },
         participantId: client.participantId,
         participant: {
           participantId: client.participantId,
@@ -539,6 +560,30 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
     }
 
     return true;
+  }
+
+  /**
+   * Why this viewer may not interact with the session, or null. Best effort on the owner's name:
+   * a failed lookup falls back to the unnamed wording.
+   */
+  private async resolveInteractionRestriction(
+    resolution: { viewer: SessionViewer; row: SessionAccessRow },
+    log: Logger
+  ): Promise<string | null> {
+    const decision = checkSessionAccess(resolution.viewer, resolution.row, "collaborate");
+    if (decision.allowed || decision.reason !== SESSION_OWNER_ONLY_REASON) return null;
+    const fallback = sessionOwnerOnlyMessage({
+      ownerDisplayName: null,
+      teamAutomation: sharesTeamInteraction(resolution.row),
+    });
+    try {
+      return (await this.deps.describeOwnerOnlyRefusal?.(resolution.row)) ?? fallback;
+    } catch (error) {
+      log.warn("Failed to describe the owner-only restriction", {
+        error: error instanceof Error ? error : String(error),
+      });
+      return fallback;
+    }
   }
 
   /** Samples the current D1 scope and access before dispatching a WebSocket command. */
@@ -560,7 +605,12 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
     }
     this.observeShadowReadDenial(ws, resolution);
     const decision = this.decide(resolution, action);
-    return decision.allowed ? { kind: "allowed" } : { kind: "denied", reason: decision.reason };
+    if (decision.allowed) return { kind: "allowed" };
+    if (decision.reason !== SESSION_OWNER_ONLY_REASON) {
+      return { kind: "denied", reason: decision.reason };
+    }
+    const message = await this.resolveInteractionRestriction(resolution, this.deps.log);
+    return { kind: "denied", reason: decision.reason, ...(message ? { message } : {}) };
   }
 
   /** Observe only allowed reads; a hypothetical denial must never revoke the lease. */
@@ -614,9 +664,11 @@ export class SessionConnectionAuthenticator implements SessionUpgradeAdmission {
     if (resolverDecides(resolution.mode, resolution.row, action)) {
       return checkSessionAccess(resolution.viewer, resolution.row, action);
     }
-    return resolution.authorization.permissions.includes(legacyPermissionForAction(action))
-      ? { allowed: true }
-      : { allowed: false, reason: "missing_permission" };
+    if (!resolution.authorization.permissions.includes(legacyPermissionForAction(action))) {
+      return { allowed: false, reason: "missing_permission" };
+    }
+    // Interaction stays the owner's in every mode, on the legacy path too.
+    return sessionInteractionDenial(resolution.viewer, resolution.row, action) ?? { allowed: true };
   }
 
   /** Return authorized client state, recovering an unexpired lease after hibernation. */
